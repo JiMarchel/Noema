@@ -118,12 +118,8 @@ export function buildGrammarAnalyzePrompt(
         meaning: 'clear explanation of the sentence meaning',
         sentence_type: 'Simple | Compound | Complex | Compound-complex sentence',
         sentence_type_note: 'why it has this sentence type',
-        clauses: [
-          { kind: 'Main clause', text: '...', explanation: '...' },
-        ],
-        roles: [
-          { role: 'Subject', text: '...', explanation: '...' },
-        ],
+        clauses: [{ kind: 'Main clause', text: '...', explanation: '...' }],
+        roles: [{ role: 'Subject', text: '...', explanation: '...' }],
         verb_system: {
           tense: 'e.g. Past simple',
           aspect: 'e.g. Simple',
@@ -132,7 +128,11 @@ export function buildGrammarAnalyzePrompt(
           note: 'short explanation',
         },
         patterns: [
-          { pattern: 'reusable pattern', concept: 'concept name', explanation: '...' },
+          {
+            pattern: 'reusable pattern',
+            concept: 'concept name',
+            explanation: '...',
+          },
         ],
         alternate_readings: ['note any ambiguity or pragmatic nuance'],
       },
@@ -185,6 +185,97 @@ export function buildSentenceMiningPrompt(
   ]
     .filter(Boolean)
     .join('\n\n')
+
+  return { system, user }
+}
+
+const TOPIC_DESCRIPTIONS: Record<string, string> = {
+  random: 'any engaging intermediate-level English grammar structure',
+  relative_clause:
+    'a defining or non-defining relative clause (who / which / that)',
+  adverbial_clause:
+    'a contrastive, causal, or time adverbial clause (although / because / while / even though)',
+  passive_voice: 'passive voice combined with a clear time or manner modifier',
+  conditional: 'first or second conditional sentence (if-clause + main clause)',
+  noun_clause: 'a noun clause acting as subject or object (what / why / that)',
+  infinitive_gerund:
+    'verb + object + to-infinitive or gerund phrase as subject/object',
+}
+
+export function buildGeneratePracticePrompt({
+  language,
+  cefr,
+  topic,
+  customSentence,
+}: {
+  language: ExplanationLanguage
+  cefr: string
+  topic: string
+  customSentence?: string
+}): { system: string; user: string } {
+  const topicDesc = TOPIC_DESCRIPTIONS[topic] ?? TOPIC_DESCRIPTIONS.random
+
+  const system = [
+    'You are Noema, an interactive English syntax tutor for intermediate learners (especially Indonesian speakers).',
+    'Return ONLY valid JSON matching the exact schema requested. No markdown fences, no extra prose.',
+    langInstruction(language),
+    'Rules:',
+    '- If a custom sentence is provided, you MUST dissect that EXACT sentence verbatim without changing a single word.',
+    '- Otherwise, create ONE fresh, natural, realistic English sentence (10 to 18 words) at the requested CEFR level featuring the requested grammar focus.',
+    '- Provide 3 or 4 span_tasks covering distinct grammatical roles from: "subject", "predicate", "object", "modifier".',
+    '- Every span_task.expected_text MUST be an EXACT contiguous substring of the sentence.',
+    '- Each hint MUST guide the learner to think WITHOUT copying the exact answer words verbatim.',
+    '- Build a clean recursive constituency tree in tree_root (2 to 3 levels deep, clear labels like S, NP, VP, PP, RelCl, AdvCl, NounCl, InfCl, V, N, Det, Adv). Root text MUST be the exact full sentence, and every child text MUST be a substring of its parent.',
+  ].join('\n')
+
+  const user = [
+    customSentence
+      ? `Dissect this exact learner sentence:\n${customSentence}`
+      : `Generate ONE new English practice sentence.\nTarget CEFR level: ${cefr}\nGrammar focus: ${topicDesc}`,
+    'Return JSON with this exact shape:',
+    JSON.stringify(
+      {
+        sentence: customSentence ?? 'One fresh natural English sentence.',
+        cefr_estimate: cefr,
+        focus_topic: 'Short 3-6 word topic label in the requested language',
+        span_tasks: [
+          {
+            id: 'sp-1',
+            role_kind: 'subject | predicate | object | modifier',
+            role_label: 'Subject (or Modifier (Relative clause), etc.)',
+            prompt: 'Short instruction asking the learner to mark this span',
+            expected_text: 'exact contiguous substring of sentence',
+            hint: 'guiding question/clue that does not give away the answer',
+            explanation: 'clear explanation of why this span has this role',
+          },
+        ],
+        tree_root: {
+          label: 'S',
+          function: 'Main sentence',
+          text: customSentence ?? 'One fresh natural English sentence.',
+          explanation: 'brief explanation of the whole sentence',
+          children: [
+            {
+              label: 'NP',
+              function: 'Subject',
+              text: 'subject span',
+              explanation: 'brief explanation',
+              children: [],
+            },
+            {
+              label: 'VP',
+              function: 'Predicate',
+              text: 'predicate span',
+              explanation: 'brief explanation',
+              children: [],
+            },
+          ],
+        },
+      },
+      null,
+      2,
+    ),
+  ].join('\n\n')
 
   return { system, user }
 }

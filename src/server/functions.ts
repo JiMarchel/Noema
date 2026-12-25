@@ -19,8 +19,10 @@ import {
   CorrectionCategorySchema,
   CorrectionItemSchema,
   CreateLearningItemInputSchema,
+  GeneratePracticeRequestSchema,
   GrammarAnalysisResponseSchema,
   GrammarAnalyzeRequestSchema,
+  GrammarPracticeExerciseSchema,
   GrammarTreeRequestSchema,
   GrammarTreeResponseSchema,
   LearningItemTypeSchema,
@@ -34,6 +36,7 @@ import type {
   DueReviewsResponse,
   GradeReviewResponse,
   GrammarAnalysisResponse,
+  GrammarPracticeExercise,
   GrammarTreeResponse,
   JournalEntry,
   JournalListResponse,
@@ -44,11 +47,16 @@ import type {
 } from '#/lib/api/schemas'
 import {
   PROMPT_VERSION,
+  buildGeneratePracticePrompt,
   buildGrammarAnalyzePrompt,
   buildGrammarTreePrompt,
   buildJournalCorrectPrompt,
   buildSentenceMiningPrompt,
 } from '#/server/ai/prompts'
+import {
+  AiPracticeOutputSchema,
+  materializePracticeExercise,
+} from '#/server/ai/practice-builder'
 import {
   generateStructuredJson,
   resolveAiConfig,
@@ -279,6 +287,50 @@ export const getOpenRouterModelsFn = createServerFn({ method: 'GET' }).handler(
     }
   },
 )
+
+/* -------------------------------------------------------------------------- */
+/* AI-Generated Grammar Practice Exercise                                     */
+/* -------------------------------------------------------------------------- */
+
+const GeneratePracticeServerInputSchema = GeneratePracticeRequestSchema.extend({
+  aiConfig: AiConfigOptionalSchema,
+})
+
+export const generateGrammarPracticeFn = createServerFn({ method: 'POST' })
+  .validator((input: unknown) => GeneratePracticeServerInputSchema.parse(input))
+  .handler(async ({ data }): Promise<GrammarPracticeExercise> => {
+    try {
+      const aiConfig = resolveAiConfig(data.aiConfig)
+      if (!aiConfig) {
+        throw new ApiError(
+          'AI_NOT_CONFIGURED',
+          data.language === 'id'
+            ? 'Hubungkan AI provider di halaman Settings terlebih dahulu untuk membuat kalimat latihan baru.'
+            : 'Connect an AI provider in Settings first to generate new practice sentences.',
+          400,
+        )
+      }
+
+      const prompt = buildGeneratePracticePrompt({
+        language: data.language,
+        cefr: data.cefr,
+        topic: data.topic,
+        customSentence: data.custom_sentence || undefined,
+      })
+
+      const aiOut = await generateStructuredJson({
+        config: aiConfig,
+        system: prompt.system,
+        user: prompt.user,
+        schema: AiPracticeOutputSchema,
+      })
+
+      const exercise = materializePracticeExercise(aiOut, data.language)
+      return GrammarPracticeExerciseSchema.parse(exercise)
+    } catch (err) {
+      encodeServerError(err)
+    }
+  })
 
 /* -------------------------------------------------------------------------- */
 /* Grammar Tree                                                               */

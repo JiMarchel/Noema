@@ -449,3 +449,24 @@ export const CheckPracticeTreeRequestSchema = z.object({
 export type CheckPracticeTreeRequest = z.infer<
   typeof CheckPracticeTreeRequestSchema
 >
+
+export const PracticeTopicSchema = z.enum([
+  'random',
+  'relative_clause',
+  'adverbial_clause',
+  'passive_voice',
+  'conditional',
+  'noun_clause',
+  'infinitive_gerund',
+])
+export type PracticeTopic = z.infer<typeof PracticeTopicSchema>
+
+export const GeneratePracticeRequestSchema = z.object({
+  language: ExplanationLanguageSchema,
+  cefr: CefrEstimateSchema.default('B1'),
+  topic: PracticeTopicSchema.default('random'),
+  custom_sentence: z.string().trim().optional(),
+})
+export type GeneratePracticeRequest = z.infer<
+  typeof GeneratePracticeRequestSchema
+>

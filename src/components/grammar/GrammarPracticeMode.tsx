@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'motion/react'
 import {
@@ -8,23 +9,32 @@ import {
   Highlighter,
   Lightbulb,
   Network,
+  PenLine,
   RotateCcw,
+  Sparkles,
 } from 'lucide-react'
 import {
   checkGrammarPracticeSpans,
   checkGrammarPracticeTree,
+  evaluateExerciseSpans,
+  evaluateExerciseTree,
   extractApiError,
   fetchGrammarPracticeExercises,
+  fetchLearningItems,
+  generateGrammarPractice,
   queryKeys,
 } from '#/lib/api'
 import type {
+  CefrEstimate,
   CheckPracticeResponse,
   GrammarNode,
   GrammarPracticeExercise,
+  PracticeTopic,
   PracticeTreeBlank,
 } from '#/lib/api'
 import { usePreferences } from '#/lib/preferences'
 import { Button } from '#/components/ui/button'
+import { Input } from '#/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -33,6 +43,7 @@ import {
   SelectValue,
 } from '#/components/ui/select'
 import {
+  AiNotice,
   DESK_EASE,
   EmptyState,
   ErrorState,
@@ -44,6 +55,47 @@ import {
 import { cn } from '#/lib/utils'
 
 type PracticeStyle = 'spans' | 'tree'
+type CreatorTab = 'ai' | 'custom'
+
+const TOPIC_OPTIONS: Array<{
+  id: PracticeTopic
+  label_id: string
+  label_en: string
+}> = [
+  { id: 'random', label_id: 'Acak (semua topik)', label_en: 'Random topic' },
+  {
+    id: 'relative_clause',
+    label_id: 'Relative clause (who / which / that)',
+    label_en: 'Relative clauses (who / which / that)',
+  },
+  {
+    id: 'adverbial_clause',
+    label_id: 'Adverbial clause (although / because)',
+    label_en: 'Adverbial clauses (although / because)',
+  },
+  {
+    id: 'passive_voice',
+    label_id: 'Passive voice',
+    label_en: 'Passive voice',
+  },
+  {
+    id: 'conditional',
+    label_id: 'Conditional (if-clause)',
+    label_en: 'Conditionals (if-clause)',
+  },
+  {
+    id: 'noun_clause',
+    label_id: 'Noun clause (what / why / that)',
+    label_en: 'Noun clauses (what / why / that)',
+  },
+  {
+    id: 'infinitive_gerund',
+    label_id: 'Infinitive & gerund',
+    label_en: 'Infinitive & gerund patterns',
+  },
+]
+
+const CEFR_LEVELS: CefrEstimate[] = ['A2', 'B1', 'B2', 'C1']
 
 interface WordToken {
   index: number
@@ -77,15 +129,60 @@ export function GrammarPracticeMode({
   onOpenInExplore: (sentence: string) => void
 }) {
   const { language } = usePreferences()
+  const [generatedExercises, setGeneratedExercises] = useState<
+    GrammarPracticeExercise[]
+  >([])
   const [selectedExerciseId, setSelectedExerciseId] = useState<string>('')
   const [practiceStyle, setPracticeStyle] = useState<PracticeStyle>('spans')
+
+  // Generator controls
+  const [creatorTab, setCreatorTab] = useState<CreatorTab>('ai')
+  const [cefr, setCefr] = useState<CefrEstimate>('B1')
+  const [topic, setTopic] = useState<PracticeTopic>('random')
+  const [customSentence, setCustomSentence] = useState('')
 
   const exercisesQuery = useQuery({
     queryKey: queryKeys.grammarPractice(language),
     queryFn: () => fetchGrammarPracticeExercises(language),
   })
 
-  const exercises = exercisesQuery.data?.exercises ?? []
+  const savedItemsQuery = useQuery({
+    queryKey: queryKeys.learningItems,
+    queryFn: fetchLearningItems,
+    staleTime: 60_000,
+  })
+
+  const savedSentences = useMemo(() => {
+    const seen = new Set<string>()
+    const list: string[] = []
+    for (const item of savedItemsQuery.data?.items ?? []) {
+      const s = item.context.trim()
+      if (s && !seen.has(s.toLowerCase())) {
+        seen.add(s.toLowerCase())
+        list.push(s)
+      }
+    }
+    return list.slice(0, 12)
+  }, [savedItemsQuery.data?.items])
+
+  const generateMutation = useMutation({
+    mutationFn: (opts: { custom?: string }) =>
+      generateGrammarPractice({
+        language,
+        cefr,
+        topic,
+        custom_sentence: opts.custom,
+      }),
+    onSuccess: (created) => {
+      setGeneratedExercises((prev) => [created, ...prev])
+      setSelectedExerciseId(created.id)
+    },
+  })
+
+  const exercises = useMemo(
+    () => [...generatedExercises, ...(exercisesQuery.data?.exercises ?? [])],
+    [exercisesQuery.data?.exercises, generatedExercises],
+  )
 
   const activeExercise: GrammarPracticeExercise | null = useMemo(() => {
     if (exercises.length === 0) return null
@@ -120,8 +217,219 @@ export function GrammarPracticeMode({
     )
   }
 
+  const genError = generateMutation.isError
+    ? extractApiError(generateMutation.error)
+    : null
+
   return (
     <div className="space-y-8">
+      {/* AI Exercise Generator + Custom Sentence Builder */}
+      <section
+        aria-label="Generate or build practice exercise"
+        className="space-y-4 rounded-lg border border-border bg-surface p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h2 className="font-reading text-xl font-medium text-foreground">
+              {language === 'id'
+                ? 'Buat latihan kalimat baru'
+                : 'Create a new practice sentence'}
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              {language === 'id'
+                ? 'Minta AI membuatkan kalimat baru sesuai level & topik, atau bedah kalimatmu sendiri.'
+                : 'Generate a fresh sentence at your level with AI, or turn your own sentence into an exercise.'}
+            </p>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Exercise creation mode"
+            className="inline-flex rounded-md border border-border bg-background p-0.5 text-xs"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={creatorTab === 'ai'}
+              onClick={() => setCreatorTab('ai')}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded px-3 py-1.5 font-medium transition-colors',
+                creatorTab === 'ai'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <Sparkles className="size-3.5" aria-hidden="true" />
+              {language === 'id' ? 'Generate AI' : 'Generate with AI'}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={creatorTab === 'custom'}
+              onClick={() => setCreatorTab('custom')}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded px-3 py-1.5 font-medium transition-colors',
+                creatorTab === 'custom'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <PenLine className="size-3.5" aria-hidden="true" />
+              {language === 'id' ? 'Kalimat sendiri' : 'Own sentence'}
+            </button>
+          </div>
+        </div>
+
+        {creatorTab === 'ai' ? (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="w-full space-y-1 sm:w-32">
+              <label className="text-xs text-muted-foreground">Level</label>
+              <Select
+                value={cefr}
+                onValueChange={(v) => setCefr(v as CefrEstimate)}
+              >
+                <SelectTrigger className="w-full bg-background">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {CEFR_LEVELS.map((lvl) => (
+                    <SelectItem key={lvl} value={lvl}>
+                      {lvl}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="flex-1 space-y-1">
+              <label className="text-xs text-muted-foreground">
+                {language === 'id' ? 'Fokus tata bahasa' : 'Grammar focus'}
+              </label>
+              <Select
+                value={topic}
+                onValueChange={(v) => setTopic(v as PracticeTopic)}
+              >
+                <SelectTrigger className="w-full bg-background">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {TOPIC_OPTIONS.map((opt) => (
+                    <SelectItem key={opt.id} value={opt.id}>
+                      {language === 'id' ? opt.label_id : opt.label_en}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <Button
+              type="button"
+              disabled={generateMutation.isPending}
+              onClick={() => generateMutation.mutate({})}
+              className="shrink-0"
+            >
+              <Sparkles className="size-4" />
+              {generateMutation.isPending
+                ? language === 'id'
+                  ? 'Membuat soal…'
+                  : 'Generating…'
+                : language === 'id'
+                  ? 'Generate kalimat'
+                  : 'Generate sentence'}
+            </Button>
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              const cleaned = customSentence.trim()
+              if (!cleaned) return
+              generateMutation.mutate({ custom: cleaned })
+            }}
+            className="space-y-3"
+          >
+            <div className="flex flex-col gap-2.5 sm:flex-row">
+              <Input
+                value={customSentence}
+                onChange={(e) => setCustomSentence(e.target.value)}
+                placeholder={
+                  language === 'id'
+                    ? 'Tempel atau ketik kalimat bahasa Inggris untuk dijadikan latihan…'
+                    : 'Paste or type an English sentence to dissect…'
+                }
+                className="font-reading flex-1 bg-background text-base"
+              />
+              <Button
+                type="submit"
+                disabled={
+                  !customSentence.trim() || generateMutation.isPending
+                }
+                className="shrink-0"
+              >
+                <Sparkles className="size-4" />
+                {generateMutation.isPending
+                  ? language === 'id'
+                    ? 'Membuat latihan…'
+                    : 'Building…'
+                  : language === 'id'
+                    ? 'Buat latihan'
+                    : 'Build practice'}
+              </Button>
+            </div>
+
+            {savedSentences.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted-foreground">
+                  {language === 'id'
+                    ? 'Atau pilih dari Sentence Mining:'
+                    : 'Or pick from Sentence Mining:'}
+                </span>
+                <Select
+                  value=""
+                  onValueChange={(val) => setCustomSentence(val)}
+                >
+                  <SelectTrigger className="h-8 max-w-full bg-background text-xs sm:max-w-md">
+                    <SelectValue
+                      placeholder={
+                        language === 'id'
+                          ? 'Pilih kalimat tersimpan…'
+                          : 'Choose a saved sentence…'
+                      }
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {savedSentences.map((s) => (
+                      <SelectItem key={s} value={s}>
+                        {s.length > 72 ? `${s.slice(0, 72)}…` : s}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
+          </form>
+        )}
+
+        <AiNotice language={language} />
+
+        {genError ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-background px-4 py-3 text-sm"
+            style={{ borderColor: 'var(--tone-error)' }}
+          >
+            <span className="text-foreground">{genError.message}</span>
+            {genError.code === 'AI_NOT_CONFIGURED' ? (
+              <Button asChild size="sm" variant="outline">
+                <Link to="/settings">
+                  {language === 'id' ? 'Buka Settings' : 'Open Settings'}
+                </Link>
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+      </section>
+
       {/* Exercise Picker + Style Switch */}
       <section
         aria-label="Practice controls"
@@ -137,6 +445,7 @@ export function GrammarPracticeMode({
             <div className="flex flex-wrap gap-2">
               {exercises.map((ex, idx) => {
                 const isActive = ex.id === activeExercise.id
+                const isAi = ex.id.startsWith('gen-')
                 return (
                   <button
                     key={ex.id}
@@ -149,7 +458,7 @@ export function GrammarPracticeMode({
                         : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground',
                     )}
                   >
-                    {idx + 1}. {ex.cefr_estimate}
+                    {isAi ? `AI · ${ex.cefr_estimate}` : `${idx + 1}. ${ex.cefr_estimate}`}
                   </button>
                 )
               })}
@@ -295,13 +604,16 @@ function SpanMarkingExercise({
     : getRoleColors('neutral')
 
   const checkMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const answers: Record<string, string> = {}
       for (const task of exercise.span_tasks) {
         answers[task.id] = selectionToText(
           tokens,
           selectedByTask[task.id] ?? [],
         )
+      }
+      if (exercise.id.startsWith('gen-')) {
+        return evaluateExerciseSpans(exercise, answers, language)
       }
       return checkGrammarPracticeSpans({
         exercise_id: exercise.id,
@@ -767,12 +1079,16 @@ function TreeCompletionExercise({
   }, [feedback])
 
   const checkMutation = useMutation({
-    mutationFn: () =>
-      checkGrammarPracticeTree({
+    mutationFn: async () => {
+      if (exercise.id.startsWith('gen-')) {
+        return evaluateExerciseTree(exercise, answers, language)
+      }
+      return checkGrammarPracticeTree({
         exercise_id: exercise.id,
         language,
         answers,
-      }),
+      })
+    },
     onSuccess: (res) => {
       setFeedback(res)
     },

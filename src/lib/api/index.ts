@@ -6,6 +6,7 @@ import {
   deleteJournalEntryFn,
   deleteLearningItemFn,
   exchangeOpenRouterCodeFn,
+  generateGrammarPracticeFn,
   getBackendStatusFn,
   getDueReviewsFn,
   getJournalEntriesFn,
@@ -46,10 +47,12 @@ import {
   DeleteResponseSchema,
   DueReviewsResponseSchema,
   ExplanationLanguageSchema,
+  GeneratePracticeRequestSchema,
   GradeReviewRequestSchema,
   GradeReviewResponseSchema,
   GrammarAnalysisResponseSchema,
   GrammarAnalyzeRequestSchema,
+  GrammarPracticeExerciseSchema,
   GrammarPracticeListResponseSchema,
   GrammarTreeRequestSchema,
   GrammarTreeResponseSchema,
@@ -70,9 +73,11 @@ import type {
   DeleteResponse,
   DueReviewsResponse,
   ExplanationLanguage,
+  GeneratePracticeRequest,
   GradeReviewResponse,
   GrammarAnalysisResponse,
   GrammarAnalyzeRequest,
+  GrammarPracticeExercise,
   GrammarPracticeListResponse,
   GrammarTreeRequest,
   GrammarTreeResponse,
@@ -441,4 +446,137 @@ export function checkGrammarPracticeTree(
     schema: CheckPracticeResponseSchema,
     mock: () => mockCheckPracticeTree(input),
   })
+}
+
+export async function generateGrammarPractice(
+  rawInput: GeneratePracticeRequest,
+): Promise<GrammarPracticeExercise> {
+  const input = GeneratePracticeRequestSchema.parse(rawInput)
+  const exercise = await callServerFn(() =>
+    generateGrammarPracticeFn({
+      data: { ...input, aiConfig: getClientAiConfigPayload() },
+    }),
+  )
+  return GrammarPracticeExerciseSchema.parse(exercise)
+}
+
+function normalizeSpanForCompare(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[.,!?;:]+/g, '')
+    .replace(/\s+/g, ' ')
+}
+
+export function evaluateExerciseSpans(
+  exercise: GrammarPracticeExercise,
+  answers: Record<string, string>,
+  language: ExplanationLanguage,
+): CheckPracticeResponse {
+  const results = exercise.span_tasks.map((task) => {
+    const userNorm = normalizeSpanForCompare(answers[task.id] ?? '')
+    const expectedNorm = normalizeSpanForCompare(task.expected_text)
+    const hint = language === 'id' ? task.hint_id : task.hint_en
+    const explanation =
+      language === 'id' ? task.explanation_id : task.explanation_en
+
+    if (!userNorm) {
+      return {
+        id: task.id,
+        status: 'empty' as const,
+        expected: task.expected_text,
+        hint,
+        explanation,
+      }
+    }
+    if (userNorm === expectedNorm) {
+      return {
+        id: task.id,
+        status: 'correct' as const,
+        expected: task.expected_text,
+        hint,
+        explanation,
+      }
+    }
+    const isPartial =
+      expectedNorm.includes(userNorm) || userNorm.includes(expectedNorm)
+    return {
+      id: task.id,
+      status: isPartial ? ('partial' as const) : ('incorrect' as const),
+      expected: task.expected_text,
+      hint,
+      explanation,
+    }
+  })
+
+  const correctCount = results.filter((r) => r.status === 'correct').length
+  const totalCount = results.length
+  const allCorrect = correctCount === totalCount
+
+  return {
+    exercise_id: exercise.id,
+    all_correct: allCorrect,
+    correct_count: correctCount,
+    total_count: totalCount,
+    summary: allCorrect
+      ? language === 'id'
+        ? 'Semua peran kalimat sudah kamu bedah dengan tepat.'
+        : 'You marked every grammatical role accurately.'
+      : language === 'id'
+        ? `${correctCount} dari ${totalCount} peran sudah tepat. Baca petunjuk untuk bagian lainnya lalu coba sesuaikan lagi.`
+        : `${correctCount} of ${totalCount} roles match. Use the hints below to adjust the remaining spans.`,
+    results,
+  }
+}
+
+export function evaluateExerciseTree(
+  exercise: GrammarPracticeExercise,
+  answers: Record<string, string>,
+  language: ExplanationLanguage,
+): CheckPracticeResponse {
+  const results = exercise.tree_blanks.map((blank) => {
+    const userVal = (answers[blank.id] ?? '').trim()
+    const hint = language === 'id' ? blank.hint_id : blank.hint_en
+    const explanation =
+      language === 'id' ? blank.explanation_id : blank.explanation_en
+
+    if (!userVal) {
+      return {
+        id: blank.id,
+        status: 'empty' as const,
+        expected: blank.expected,
+        hint,
+        explanation,
+      }
+    }
+    return {
+      id: blank.id,
+      status:
+        userVal === blank.expected
+          ? ('correct' as const)
+          : ('incorrect' as const),
+      expected: blank.expected,
+      hint,
+      explanation,
+    }
+  })
+
+  const correctCount = results.filter((r) => r.status === 'correct').length
+  const totalCount = results.length
+  const allCorrect = correctCount === totalCount
+
+  return {
+    exercise_id: exercise.id,
+    all_correct: allCorrect,
+    correct_count: correctCount,
+    total_count: totalCount,
+    summary: allCorrect
+      ? language === 'id'
+        ? 'Seluruh cabang pohon sudah terisi dengan tepat.'
+        : 'Every missing tree branch is complete and accurate.'
+      : language === 'id'
+        ? `${correctCount} dari ${totalCount} cabang sudah tepat. Gunakan petunjuk di tiap simpul yang masih keliru.`
+        : `${correctCount} of ${totalCount} branches are right. Check the hints on the remaining nodes and try again.`,
+    results,
+  }
 }
