@@ -5,10 +5,12 @@ import {
   createLearningItemFn,
   deleteJournalEntryFn,
   deleteLearningItemFn,
+  exchangeOpenRouterCodeFn,
   getBackendStatusFn,
   getDueReviewsFn,
   getJournalEntriesFn,
   getLearningItemsFn,
+  getOpenRouterModelsFn,
   getProgressErrorsFn,
   gradeReviewFn,
   grammarAnalyzeFn,
@@ -94,6 +96,7 @@ export {
 
 export const queryKeys = {
   backendStatus: ['system', 'status'] as const,
+  openRouterModels: ['openrouter', 'models'] as const,
   dueReviews: ['reviews', 'due'] as const,
   learningItems: ['learning-items'] as const,
   journalEntries: ['journal', 'entries'] as const,
@@ -128,6 +131,17 @@ export function testAiConnection(aiConfig?: Partial<AiClientConfig>) {
   return callServerFn(() =>
     testAiConnectionFn({ data: { aiConfig: aiConfig ?? getClientAiConfigPayload() } }),
   )
+}
+
+export function exchangeOpenRouterCode(input: {
+  code: string
+  codeVerifier: string
+}) {
+  return callServerFn(() => exchangeOpenRouterCodeFn({ data: input }))
+}
+
+export function fetchOpenRouterModels() {
+  return callServerFn(() => getOpenRouterModelsFn())
 }
 
 export async function fetchGrammarTree(

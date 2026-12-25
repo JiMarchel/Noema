@@ -1,14 +1,17 @@
-import { useEffect, useState } from 'react'
-import { createFileRoute } from '@tanstack/react-router'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { z } from 'zod'
 import {
   Check,
   Database,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
   Moon,
   RotateCcw,
+  Search,
   Sparkles,
   Sun,
   Trash2,
@@ -24,8 +27,15 @@ import {
 } from '#/lib/ai-config'
 import type { AiClientConfig, AiProviderId } from '#/lib/ai-config'
 import {
+  OPENROUTER_SUGGESTED_MODELS,
+  consumeStoredPkceVerifier,
+  startOpenRouterOAuth,
+} from '#/lib/openrouter-auth'
+import {
+  exchangeOpenRouterCode,
   extractApiError,
   fetchBackendStatus,
+  fetchOpenRouterModels,
   queryKeys,
   testAiConnection,
 } from '#/lib/api'
@@ -48,7 +58,12 @@ import {
 import { cn } from '#/lib/utils'
 import { buildPageHead } from '#/lib/seo'
 
+const SettingsSearchSchema = z.object({
+  code: z.string().optional(),
+})
+
 export const Route = createFileRoute('/settings')({
+  validateSearch: (search) => SettingsSearchSchema.parse(search),
   head: () =>
     buildPageHead({
       title: 'Settings',
@@ -64,6 +79,8 @@ const WARM_PALETTES = COLOR_PALETTES.filter((p) => p.tone === 'warm')
 const COOL_PALETTES = COLOR_PALETTES.filter((p) => p.tone === 'cool')
 
 function SettingsPage() {
+  const { code: oauthCode } = Route.useSearch()
+  const navigate = useNavigate()
   const { language, setLanguage, theme, setTheme, palette, setPalette } =
     usePreferences()
   const queryClient = useQueryClient()
@@ -73,15 +90,115 @@ function SettingsPage() {
   const [showKey, setShowKey] = useState(false)
   const [savedNotice, setSavedNotice] = useState(false)
   const [resetDone, setResetDone] = useState(false)
+  const [openRouterFreeOnly, setOpenRouterFreeOnly] = useState(true)
+  const [openRouterSearch, setOpenRouterSearch] = useState('')
+  const [oauthState, setOauthState] = useState<
+    | { status: 'idle' }
+    | { status: 'connecting' }
+    | { status: 'connected' }
+    | { status: 'error'; message: string }
+  >({ status: 'idle' })
+  const handledCodeRef = useRef<string | null>(null)
 
   useEffect(() => {
     setAiConfig(getStoredAiConfig())
   }, [])
 
+  // Handle OpenRouter OAuth PKCE callback (?code=...)
+  useEffect(() => {
+    if (!oauthCode || handledCodeRef.current === oauthCode) return
+    handledCodeRef.current = oauthCode
+
+    const codeVerifier = consumeStoredPkceVerifier()
+    if (!codeVerifier) {
+      setOauthState({
+        status: 'error',
+        message:
+          language === 'id'
+            ? 'Sesi OAuth OpenRouter sudah kedaluwarsa. Klik "Connect with OpenRouter" lagi untuk memulai ulang.'
+            : 'OpenRouter OAuth session expired. Click "Connect with OpenRouter" again to retry.',
+      })
+      void navigate({ to: '/settings', search: {}, replace: true })
+      return
+    }
+
+    setOauthState({ status: 'connecting' })
+
+    void exchangeOpenRouterCode({ code: oauthCode, codeVerifier })
+      .then(({ key }) => {
+        const openRouterPreset = getProviderPreset('openrouter')
+        const prev = getStoredAiConfig()
+        const nextConfig: AiClientConfig = {
+          provider: 'openrouter',
+          apiKey: key,
+          model:
+            prev.provider === 'openrouter' && prev.model.trim()
+              ? prev.model.trim()
+              : openRouterPreset.defaultModel,
+          baseUrl: openRouterPreset.defaultBaseUrl,
+        }
+        saveStoredAiConfig(nextConfig)
+        setAiConfig(nextConfig)
+        setOauthState({ status: 'connected' })
+        void queryClient.invalidateQueries({ queryKey: ['grammar'] })
+      })
+      .catch((err: unknown) => {
+        setOauthState({
+          status: 'error',
+          message: extractApiError(err).message,
+        })
+      })
+      .finally(() => {
+        void navigate({ to: '/settings', search: {}, replace: true })
+      })
+  }, [language, navigate, oauthCode, queryClient])
+
+  async function handleConnectOpenRouter() {
+    try {
+      setOauthState({ status: 'connecting' })
+      await startOpenRouterOAuth()
+    } catch (err) {
+      setOauthState({
+        status: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Could not start OpenRouter login.',
+      })
+    }
+  }
+
   const statusQuery = useQuery({
     queryKey: queryKeys.backendStatus,
     queryFn: fetchBackendStatus,
   })
+
+  const openRouterModelsQuery = useQuery({
+    queryKey: queryKeys.openRouterModels,
+    queryFn: fetchOpenRouterModels,
+    enabled: aiConfig.provider === 'openrouter',
+    staleTime: 10 * 60 * 1000,
+  })
+
+  const filteredOpenRouterModels = useMemo(() => {
+    const all = openRouterModelsQuery.data?.models ?? []
+    const q = openRouterSearch.trim().toLowerCase()
+    return all
+      .filter((m) => {
+        if (openRouterFreeOnly && !m.isFree) return false
+        if (!q) return true
+        return (
+          m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)
+        )
+      })
+      .slice(0, 40)
+  }, [openRouterFreeOnly, openRouterModelsQuery.data?.models, openRouterSearch])
+
+  const liveFreeCount = useMemo(
+    () =>
+      (openRouterModelsQuery.data?.models ?? []).filter((m) => m.isFree).length,
+    [openRouterModelsQuery.data?.models],
+  )
 
   const testMutation = useMutation({
     mutationFn: () => testAiConnection(aiConfig),
@@ -177,6 +294,52 @@ function SettingsPage() {
             </p>
           </div>
 
+          {/* Quick 1-Click Connect with OpenRouter (OAuth PKCE) */}
+          <div className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-1">
+              <p className="font-reading text-xl font-medium text-foreground">
+                {language === 'id'
+                  ? 'Hubungkan 1-klik dengan OpenRouter'
+                  : 'Quick connect with OpenRouter'}
+              </p>
+              <p className="max-w-xl text-sm text-muted-foreground">
+                {language === 'id'
+                  ? 'Login resmi lewat OpenRouter (OAuth PKCE) tanpa perlu copy-paste API key manual — langsung bisa pakai Gemini, DeepSeek, Claude, atau model gratis.'
+                  : 'Official OAuth PKCE login — automatically creates a user-controlled key in your browser for Gemini, DeepSeek, Claude, and free models.'}
+              </p>
+              {oauthState.status === 'connected' ? (
+                <p className="pt-1 text-sm font-medium text-primary">
+                  {language === 'id'
+                    ? 'Berhasil terhubung ke OpenRouter! API key tersimpan aman di browser ini.'
+                    : 'Connected to OpenRouter! Your key is saved locally in this browser.'}
+                </p>
+              ) : null}
+              {oauthState.status === 'error' ? (
+                <p
+                  className="pt-1 text-sm"
+                  style={{ color: 'var(--tone-error)' }}
+                  role="alert"
+                >
+                  {oauthState.message}
+                </p>
+              ) : null}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={oauthState.status === 'connecting'}
+              onClick={() => void handleConnectOpenRouter()}
+              className="shrink-0"
+            >
+              <ExternalLink className="size-4" />
+              {oauthState.status === 'connecting'
+                ? language === 'id'
+                  ? 'Menghubungkan…'
+                  : 'Connecting…'
+                : 'Connect with OpenRouter'}
+            </Button>
+          </div>
+
           <form
             onSubmit={handleSaveAiConfig}
             className="space-y-4 rounded-lg border border-border bg-surface p-5 sm:p-6"
@@ -233,8 +396,153 @@ function SettingsPage() {
                   placeholder={currentPreset.defaultModel}
                   className="bg-background"
                 />
+                {aiConfig.provider === 'openrouter' ? (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="flex flex-wrap gap-1.5">
+                      {OPENROUTER_SUGGESTED_MODELS.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setAiConfig((prev) => ({ ...prev, model: m.id }))
+                            setSavedNotice(false)
+                            testMutation.reset()
+                          }}
+                          className={cn(
+                            'rounded border px-2 py-0.5 text-xs transition-colors',
+                            aiConfig.model === m.id
+                              ? 'border-primary bg-accent text-foreground'
+                              : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </div>
             </div>
+
+            {/* Live OpenRouter Model Catalog (always up-to-date, Free & All) */}
+            {aiConfig.provider === 'openrouter' ? (
+              <div className="space-y-3 rounded-md border border-border bg-background p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium text-foreground">
+                      {language === 'id'
+                        ? 'Katalog model aktif OpenRouter'
+                        : 'Live OpenRouter models'}
+                    </span>
+                    <div className="inline-flex rounded border border-border bg-surface p-0.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setOpenRouterFreeOnly(true)}
+                        className={cn(
+                          'rounded px-2 py-0.5 font-medium transition-colors',
+                          openRouterFreeOnly
+                            ? 'bg-primary text-primary-foreground'
+                            : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        Free{liveFreeCount > 0 ? ` (${liveFreeCount})` : ''}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOpenRouterFreeOnly(false)}
+                        className={cn(
+                          'rounded px-2 py-0.5 font-medium transition-colors',
+                          !openRouterFreeOnly
+                            ? 'bg-primary text-primary-foreground'
+                            : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        All
+                      </button>
+                    </div>
+                  </div>
+                  <a
+                    href="https://openrouter.ai/collections/free-models"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                  >
+                    openrouter.ai/collections/free-models
+                    <ExternalLink className="size-3" aria-hidden="true" />
+                  </a>
+                </div>
+
+                <div className="relative">
+                  <Search
+                    className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    value={openRouterSearch}
+                    onChange={(e) => setOpenRouterSearch(e.target.value)}
+                    placeholder={
+                      language === 'id'
+                        ? 'Cari model aktif (mis. gemma, qwen, deepseek, free)…'
+                        : 'Filter live models (e.g. gemma, qwen, deepseek, free)…'
+                    }
+                    className="h-8 bg-surface pl-8 text-xs"
+                  />
+                </div>
+
+                {openRouterModelsQuery.isLoading ? (
+                  <p className="text-xs text-muted-foreground">
+                    {language === 'id'
+                      ? 'Memuat daftar model aktif dari OpenRouter…'
+                      : 'Loading live models from OpenRouter…'}
+                  </p>
+                ) : openRouterModelsQuery.isError ? (
+                  <p className="text-xs text-muted-foreground">
+                    {extractApiError(openRouterModelsQuery.error).message}
+                  </p>
+                ) : filteredOpenRouterModels.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    {language === 'id'
+                      ? 'Tidak ada model yang cocok.'
+                      : 'No matching models found.'}
+                  </p>
+                ) : (
+                  <div className="max-h-44 space-y-1 overflow-y-auto pr-1">
+                    {filteredOpenRouterModels.map((m) => {
+                      const active = aiConfig.model === m.id
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setAiConfig((prev) => ({ ...prev, model: m.id }))
+                            setSavedNotice(false)
+                            testMutation.reset()
+                          }}
+                          className={cn(
+                            'flex w-full items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors',
+                            active
+                              ? 'bg-accent font-medium text-foreground'
+                              : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                          )}
+                        >
+                          <span className="min-w-0 truncate">
+                            <span className="text-foreground">{m.name}</span>{' '}
+                            <span className="font-mono text-[11px] opacity-70">
+                              ({m.id})
+                            </span>
+                          </span>
+                          {m.isFree ? (
+                            <span className="shrink-0 font-medium text-primary">
+                              Free
+                            </span>
+                          ) : null}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : null}
 
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">

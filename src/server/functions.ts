@@ -143,6 +143,143 @@ export const testAiConnectionFn = createServerFn({ method: 'POST' })
     }
   })
 
+const OpenRouterExchangeInputSchema = z.object({
+  code: z.string().min(1),
+  codeVerifier: z.string().min(1),
+})
+
+const OpenRouterExchangeResponseSchema = z.object({
+  key: z.string().min(1),
+})
+
+export const exchangeOpenRouterCodeFn = createServerFn({ method: 'POST' })
+  .validator((input: unknown) => OpenRouterExchangeInputSchema.parse(input))
+  .handler(async ({ data }) => {
+    try {
+      const response = await fetch('https://openrouter.ai/api/v1/auth/keys', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: data.code,
+          code_verifier: data.codeVerifier,
+          code_challenge_method: 'S256',
+        }),
+        signal: AbortSignal.timeout(20_000),
+      })
+
+      if (!response.ok) {
+        const errText = await response.text().catch(() => '')
+        throw new ApiError(
+          'OPENROUTER_AUTH_FAILED',
+          `OpenRouter key exchange failed (HTTP ${response.status})${errText ? `: ${errText.slice(0, 160)}` : ''}`,
+          response.status,
+        )
+      }
+
+      const raw: unknown = await response.json()
+      const parsed = OpenRouterExchangeResponseSchema.safeParse(raw)
+      if (!parsed.success) {
+        throw new ApiError(
+          'OPENROUTER_INVALID_RESPONSE',
+          'OpenRouter did not return a valid API key.',
+          502,
+        )
+      }
+
+      return { key: parsed.data.key }
+    } catch (err) {
+      encodeServerError(err)
+    }
+  })
+
+export interface OpenRouterCatalogModel {
+  id: string
+  name: string
+  isFree: boolean
+  contextLength: number | null
+}
+
+let cachedOpenRouterModels: {
+  models: OpenRouterCatalogModel[]
+  fetchedAt: number
+} | null = null
+
+export const getOpenRouterModelsFn = createServerFn({ method: 'GET' }).handler(
+  async (): Promise<{ models: OpenRouterCatalogModel[] }> => {
+    try {
+      const now = Date.now()
+      if (
+        cachedOpenRouterModels &&
+        now - cachedOpenRouterModels.fetchedAt < 10 * 60 * 1000
+      ) {
+        return { models: cachedOpenRouterModels.models }
+      }
+
+      const response = await fetch('https://openrouter.ai/api/v1/models', {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(15_000),
+      })
+
+      if (!response.ok) {
+        throw new ApiError(
+          'OPENROUTER_MODELS_FAILED',
+          `Could not fetch live OpenRouter models (HTTP ${response.status}).`,
+          response.status,
+        )
+      }
+
+      const payload = (await response.json()) as {
+        data?: Array<{
+          id?: string
+          name?: string
+          context_length?: number
+          pricing?: { prompt?: string; completion?: string }
+        }>
+      }
+
+      const mapped: OpenRouterCatalogModel[] = (payload.data ?? [])
+        .filter((m): m is { id: string; name?: string; context_length?: number; pricing?: { prompt?: string; completion?: string } } => typeof m.id === 'string' && m.id.length > 0)
+        .map((m) => {
+          const promptZero = m.pricing?.prompt === '0'
+          const completionZero = m.pricing?.completion === '0'
+          const isFree =
+            m.id === 'openrouter/free' ||
+            m.id.endsWith(':free') ||
+            (promptZero && completionZero)
+          return {
+            id: m.id,
+            name: m.name || m.id,
+            isFree,
+            contextLength:
+              typeof m.context_length === 'number' ? m.context_length : null,
+          }
+        })
+
+      // Ensure openrouter/free auto router appears first if not already present
+      if (!mapped.some((m) => m.id === 'openrouter/free')) {
+        mapped.unshift({
+          id: 'openrouter/free',
+          name: 'OpenRouter Free Models Router (Auto)',
+          isFree: true,
+          contextLength: null,
+        })
+      }
+
+      mapped.sort((a, b) => {
+        if (a.id === 'openrouter/free') return -1
+        if (b.id === 'openrouter/free') return 1
+        if (a.isFree !== b.isFree) return a.isFree ? -1 : 1
+        return a.name.localeCompare(b.name)
+      })
+
+      cachedOpenRouterModels = { models: mapped, fetchedAt: now }
+      return { models: mapped }
+    } catch (err) {
+      encodeServerError(err)
+    }
+  },
+)
+
 /* -------------------------------------------------------------------------- */
 /* Grammar Tree                                                               */
 /* -------------------------------------------------------------------------- */

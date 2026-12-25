@@ -99,24 +99,32 @@ async function callOpenAiCompatible(
     headers['X-Title'] = 'Noema English Tutor'
   }
 
-  const body: Record<string, unknown> = {
-    model: config.model,
-    temperature: 0.2,
-    messages: [
-      { role: 'system', content: system },
-      { role: 'user', content: user },
-    ],
-  }
-  if (jsonMode && config.provider !== 'custom') {
-    body.response_format = { type: 'json_object' }
+  const send = async (withJsonFormat: boolean) => {
+    const body: Record<string, unknown> = {
+      model: config.model,
+      temperature: 0.2,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+    }
+    if (withJsonFormat && config.provider !== 'custom') {
+      body.response_format = { type: 'json_object' }
+    }
+
+    return fetch(`${config.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
   }
 
-  const response = await fetch(`${config.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  })
+  let response = await send(jsonMode)
+  if (!response.ok && response.status === 400 && jsonMode && config.provider === 'openrouter') {
+    // Some OpenRouter free models do not support response_format: json_object; retry with prompt-enforced JSON
+    response = await send(false)
+  }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '')

@@ -33,10 +33,10 @@ All tables in `public` have Row Level Security (RLS) enabled in the SQL migratio
 
 > If `DATABASE_URL` is not reachable yet, Noema gracefully falls back to browser localStorage so you can explore the app immediately.
 
-## AI Provider setup (Open-source BYOK)
+## AI Provider setup (Open-source BYOK + OpenRouter OAuth)
 
 - Open **Settings → AI Provider & API Key (BYOK)** in the web app.
-- Choose **DeepSeek**, **Google Gemini**, **OpenAI**, **OpenRouter**, **Anthropic Claude**, or **Custom / Local (Ollama, Groq, LM Studio)**.
+- Either click **Connect with OpenRouter** (official OAuth PKCE login — no manual key copying needed), or manually enter your own key for **DeepSeek**, **Google Gemini**, **OpenAI**, **OpenRouter**, **Anthropic Claude**, or **Custom / Local (Ollama, Groq, LM Studio)**.
 - Your API key is stored strictly in your browser's `localStorage` (`noema:ai-config:v1`), sent per request to Noema's server function to avoid CORS issues, and never persisted to Postgres or logged.
 - Self-hosters may optionally set `AI_PROVIDER`, `AI_API_KEY`, `AI_MODEL`, and `AI_BASE_URL` in `.env.local` instead.
 
