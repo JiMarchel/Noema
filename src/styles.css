@@ -1,0 +1,369 @@
+@import url('https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap');
+@import 'tailwindcss';
+@import 'tw-animate-css';
+
+@custom-variant dark (&:is(.dark *));
+
+/* Default palette: Sage Desk (Cool natural) */
+:root {
+  --background: #f3f6f4;
+  --foreground: #1d2b2a;
+  --surface: #fcfdfc;
+  --card: #fcfdfc;
+  --card-foreground: #1d2b2a;
+  --popover: #fcfdfc;
+  --popover-foreground: #1d2b2a;
+  --primary: #2f6b5e;
+  --primary-foreground: #fcfdfc;
+  --secondary: #eaf0ed;
+  --secondary-foreground: #1d2b2a;
+  --muted: #eaf0ed;
+  --muted-foreground: #5b6b69;
+  --accent: #e6eee9;
+  --accent-foreground: #1d2b2a;
+  --destructive: #a94438;
+  --destructive-foreground: #fcfdfc;
+  --border: #dce5e1;
+  --input: #dce5e1;
+  --ring: #2f6b5e;
+  --radius: 0.5rem;
+
+  /* Grammar role tokens — light */
+  --role-subject: #4a6fa5;
+  --role-subject-bg: rgba(74, 111, 165, 0.11);
+  --role-predicate: #2f6b5e;
+  --role-predicate-bg: rgba(47, 107, 94, 0.11);
+  --role-object: #8a6a9b;
+  --role-object-bg: rgba(138, 106, 155, 0.11);
+  --role-modifier: #9a7b3f;
+  --role-modifier-bg: rgba(154, 123, 63, 0.12);
+  --role-neutral: #5b6b69;
+  --role-neutral-bg: rgba(91, 107, 105, 0.1);
+
+  /* Semantic feedback tokens — light */
+  --tone-error: #a94438;
+  --tone-error-bg: rgba(169, 68, 56, 0.09);
+  --tone-unnatural: #9a7b3f;
+  --tone-unnatural-bg: rgba(154, 123, 63, 0.11);
+  --tone-context: #6f5b95;
+  --tone-context-bg: rgba(111, 91, 149, 0.1);
+}
+
+.dark {
+  --background: #131c1b;
+  --foreground: #e4ece9;
+  --surface: #1a2524;
+  --card: #1a2524;
+  --card-foreground: #e4ece9;
+  --popover: #1a2524;
+  --popover-foreground: #e4ece9;
+  --primary: #7fbba9;
+  --primary-foreground: #101918;
+  --secondary: #22302e;
+  --secondary-foreground: #e4ece9;
+  --muted: #212e2c;
+  --muted-foreground: #94a6a2;
+  --accent: #243331;
+  --accent-foreground: #e4ece9;
+  --destructive: #d87b70;
+  --destructive-foreground: #131c1b;
+  --border: #293836;
+  --input: #2d3e3b;
+  --ring: #7fbba9;
+
+  /* Grammar role tokens — dark */
+  --role-subject: #89aee4;
+  --role-subject-bg: rgba(137, 174, 228, 0.16);
+  --role-predicate: #7fbba9;
+  --role-predicate-bg: rgba(127, 187, 169, 0.16);
+  --role-object: #be9bd1;
+  --role-object-bg: rgba(190, 155, 209, 0.16);
+  --role-modifier: #d7b878;
+  --role-modifier-bg: rgba(215, 184, 120, 0.16);
+  --role-neutral: #94a6a2;
+  --role-neutral-bg: rgba(148, 166, 162, 0.14);
+
+  /* Semantic feedback tokens — dark */
+  --tone-error: #e08d82;
+  --tone-error-bg: rgba(224, 141, 130, 0.14);
+  --tone-unnatural: #d7b878;
+  --tone-unnatural-bg: rgba(215, 184, 120, 0.14);
+  --tone-context: #b7a2dc;
+  --tone-context-bg: rgba(183, 162, 220, 0.14);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Warm Parchment — Claude-inspired (warm cream paper & terracotta clay)      */
+/* -------------------------------------------------------------------------- */
+:root[data-palette='claude'] {
+  --background: #f5f4ef;
+  --foreground: #262522;
+  --surface: #faf9f5;
+  --card: #faf9f5;
+  --card-foreground: #262522;
+  --popover: #faf9f5;
+  --popover-foreground: #262522;
+  --primary: #c15f3c;
+  --primary-foreground: #faf9f5;
+  --secondary: #eceae2;
+  --secondary-foreground: #262522;
+  --muted: #eceae2;
+  --muted-foreground: #6b675e;
+  --accent: #eae6dc;
+  --accent-foreground: #262522;
+  --border: #e3dfd4;
+  --input: #dcd7cb;
+  --ring: #c15f3c;
+}
+
+.dark[data-palette='claude'] {
+  --background: #1c1b18;
+  --foreground: #eceae4;
+  --surface: #252420;
+  --card: #252420;
+  --card-foreground: #eceae4;
+  --popover: #252420;
+  --popover-foreground: #eceae4;
+  --primary: #da7756;
+  --primary-foreground: #191714;
+  --secondary: #2e2d28;
+  --secondary-foreground: #eceae4;
+  --muted: #2c2b26;
+  --muted-foreground: #a5a096;
+  --accent: #312f2a;
+  --accent-foreground: #eceae4;
+  --border: #37352f;
+  --input: #3d3b34;
+  --ring: #da7756;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Warm Linen — gentle sunlit paper & warm umber (low eye-strain)             */
+/* -------------------------------------------------------------------------- */
+:root[data-palette='amber'] {
+  --background: #f6f1e7;
+  --foreground: #2b241b;
+  --surface: #fdfbf6;
+  --card: #fdfbf6;
+  --card-foreground: #2b241b;
+  --popover: #fdfbf6;
+  --popover-foreground: #2b241b;
+  --primary: #8c5e35;
+  --primary-foreground: #fdfbf6;
+  --secondary: #efe7d8;
+  --secondary-foreground: #2b241b;
+  --muted: #efe7d8;
+  --muted-foreground: #6e6252;
+  --accent: #ece3d2;
+  --accent-foreground: #2b241b;
+  --border: #e3d9c8;
+  --input: #dcd0bc;
+  --ring: #8c5e35;
+}
+
+.dark[data-palette='amber'] {
+  --background: #1a1612;
+  --foreground: #ede5d8;
+  --surface: #231e18;
+  --card: #231e18;
+  --card-foreground: #ede5d8;
+  --popover: #231e18;
+  --popover-foreground: #ede5d8;
+  --primary: #d4a36a;
+  --primary-foreground: #19140f;
+  --secondary: #2d261e;
+  --secondary-foreground: #ede5d8;
+  --muted: #2b241c;
+  --muted-foreground: #a89985;
+  --accent: #322a21;
+  --accent-foreground: #ede5d8;
+  --border: #382f26;
+  --input: #40362c;
+  --ring: #d4a36a;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Cool Mist — calm slate-blue paper & deep ink blue                          */
+/* -------------------------------------------------------------------------- */
+:root[data-palette='slate'] {
+  --background: #f1f5f8;
+  --foreground: #1b2633;
+  --surface: #fafbfd;
+  --card: #fafbfd;
+  --card-foreground: #1b2633;
+  --popover: #fafbfd;
+  --popover-foreground: #1b2633;
+  --primary: #355c8a;
+  --primary-foreground: #fafbfd;
+  --secondary: #e5edf4;
+  --secondary-foreground: #1b2633;
+  --muted: #e6eef5;
+  --muted-foreground: #58697a;
+  --accent: #e1eaf3;
+  --accent-foreground: #1b2633;
+  --border: #d8e2ec;
+  --input: #cfdbe7;
+  --ring: #355c8a;
+}
+
+.dark[data-palette='slate'] {
+  --background: #111720;
+  --foreground: #e3eaf2;
+  --surface: #18202c;
+  --card: #18202c;
+  --card-foreground: #e3eaf2;
+  --popover: #18202c;
+  --popover-foreground: #e3eaf2;
+  --primary: #7aa7db;
+  --primary-foreground: #0f151e;
+  --secondary: #202a39;
+  --secondary-foreground: #e3eaf2;
+  --muted: #1e2836;
+  --muted-foreground: #8fa1b5;
+  --accent: #232f40;
+  --accent-foreground: #e3eaf2;
+  --border: #293647;
+  --input: #303f52;
+  --ring: #7aa7db;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Arctic Dusk — Nord-inspired cool gray-blue & frosted teal                  */
+/* -------------------------------------------------------------------------- */
+:root[data-palette='nord'] {
+  --background: #eceff4;
+  --foreground: #2e3440;
+  --surface: #f7f9fb;
+  --card: #f7f9fb;
+  --card-foreground: #2e3440;
+  --popover: #f7f9fb;
+  --popover-foreground: #2e3440;
+  --primary: #4c6b8a;
+  --primary-foreground: #f7f9fb;
+  --secondary: #e2e7f0;
+  --secondary-foreground: #2e3440;
+  --muted: #e3e8f0;
+  --muted-foreground: #5c687b;
+  --accent: #dfe5ef;
+  --accent-foreground: #2e3440;
+  --border: #d5dce7;
+  --input: #cbd4e1;
+  --ring: #4c6b8a;
+}
+
+.dark[data-palette='nord'] {
+  --background: #1e232b;
+  --foreground: #e5e9f0;
+  --surface: #252b35;
+  --card: #252b35;
+  --card-foreground: #e5e9f0;
+  --popover: #252b35;
+  --popover-foreground: #e5e9f0;
+  --primary: #88c0d0;
+  --primary-foreground: #1a2028;
+  --secondary: #2e3542;
+  --secondary-foreground: #e5e9f0;
+  --muted: #2c3340;
+  --muted-foreground: #9aa5b4;
+  --accent: #313947;
+  --accent-foreground: #e5e9f0;
+  --border: #374050;
+  --input: #3f495a;
+  --ring: #88c0d0;
+}
+
+@theme inline {
+  --font-sans: 'Figtree', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-serif: 'Newsreader', Georgia, 'Times New Roman', serif;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-role-subject: var(--role-subject);
+  --color-role-predicate: var(--role-predicate);
+  --color-role-object: var(--role-object);
+  --color-role-modifier: var(--role-modifier);
+
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html {
+    font-size: 16px;
+    background-color: var(--background);
+    color: var(--foreground);
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 1rem;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-serif);
+    letter-spacing: -0.015em;
+  }
+}
+
+.font-reading {
+  font-family: var(--font-serif);
+  font-optical-sizing: auto;
+}
+
+.focus-sentence {
+  font-family: var(--font-serif);
+  font-optical-sizing: auto;
+  font-size: clamp(2rem, 3.6vw, 3rem);
+  line-height: 1.24;
+  letter-spacing: -0.018em;
+}
+
+.desk-divider {
+  border-color: var(--border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
+}

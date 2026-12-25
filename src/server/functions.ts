@@ -1,0 +1,863 @@
+import { createServerFn } from '@tanstack/react-start'
+import { and, asc, desc, eq, lte } from 'drizzle-orm'
+import { z } from 'zod'
+import {
+  DEFAULT_USER_ID,
+  grammarAnalyses,
+  grammarTreeAnalyses,
+  journalEntries,
+  learningItems,
+  reviewStates,
+  userErrors,
+} from '#/db/schema'
+import { getDb, isDatabaseConfigured, testDatabaseConnection } from '#/db'
+import { AiClientConfigSchema } from '#/lib/ai-config'
+import {
+  ApiError,
+  CefrEstimateSchema,
+  CorrectGrammarRequestSchema,
+  CorrectionCategorySchema,
+  CorrectionItemSchema,
+  CreateLearningItemInputSchema,
+  GrammarAnalysisResponseSchema,
+  GrammarAnalyzeRequestSchema,
+  GrammarTreeRequestSchema,
+  GrammarTreeResponseSchema,
+  LearningItemTypeSchema,
+  ReviewFormatSchema,
+  ReviewRatingSchema,
+  SentenceMiningAnalyzeRequestSchema,
+  SentenceMiningAnalyzeResponseSchema,
+} from '#/lib/api/schemas'
+import type {
+  DeleteResponse,
+  DueReviewsResponse,
+  GradeReviewResponse,
+  GrammarAnalysisResponse,
+  GrammarTreeResponse,
+  JournalEntry,
+  JournalListResponse,
+  LearningItem,
+  LearningItemListResponse,
+  ProgressErrorsResponse,
+  SentenceMiningAnalyzeResponse,
+} from '#/lib/api/schemas'
+import {
+  PROMPT_VERSION,
+  buildGrammarAnalyzePrompt,
+  buildGrammarTreePrompt,
+  buildJournalCorrectPrompt,
+  buildSentenceMiningPrompt,
+} from '#/server/ai/prompts'
+import {
+  generateStructuredJson,
+  resolveAiConfig,
+  testAiProviderConnection,
+} from '#/server/ai/provider'
+import {
+  createInitialFsrsCard,
+  gradeFsrsCard,
+  toApiFsrsState,
+} from '#/server/fsrs'
+
+const AiConfigOptionalSchema = AiClientConfigSchema.partial().optional()
+
+const AiJournalOutputSchema = z.object({
+  original_text: z.string(),
+  corrected_text: z.string(),
+  is_correct: z.boolean(),
+  hint: z.string(),
+  summary: z.string(),
+  corrections: z.array(CorrectionItemSchema),
+})
+
+function encodeServerError(err: unknown): never {
+  if (err instanceof ApiError) {
+    throw new Error(
+      JSON.stringify({
+        error: { code: err.code, message: err.message },
+      }),
+    )
+  }
+  const msg =
+    err instanceof Error ? err.message : 'An unexpected server error occurred.'
+  throw new Error(
+    JSON.stringify({
+      error: { code: 'SERVER_ERROR', message: msg },
+    }),
+  )
+}
+
+let cachedDbOk: { ok: boolean; checkedAt: number } | null = null
+
+async function isDbReachable(): Promise<boolean> {
+  if (!isDatabaseConfigured()) return false
+  const now = Date.now()
+  if (cachedDbOk && now - cachedDbOk.checkedAt < 15_000) {
+    return cachedDbOk.ok
+  }
+  const status = await testDatabaseConnection()
+  cachedDbOk = { ok: status.connected, checkedAt: now }
+  return status.connected
+}
+
+/* -------------------------------------------------------------------------- */
+/* System Status & AI Connection Test                                         */
+/* -------------------------------------------------------------------------- */
+
+export const getBackendStatusFn = createServerFn({ method: 'GET' }).handler(
+  async () => {
+    const dbStatus = await testDatabaseConnection()
+    cachedDbOk = { ok: dbStatus.connected, checkedAt: Date.now() }
+    const envAi = resolveAiConfig(undefined)
+    return {
+      dbConnected: dbStatus.connected,
+      dbHost: dbStatus.host,
+      dbError: dbStatus.error ?? null,
+      envAiConfigured: envAi !== null,
+      envAiProvider: envAi?.provider ?? null,
+      envAiModel: envAi?.model ?? null,
+    }
+  },
+)
+
+const TestAiInputSchema = z.object({
+  aiConfig: AiConfigOptionalSchema,
+})
+
+export const testAiConnectionFn = createServerFn({ method: 'POST' })
+  .validator((input: unknown) => TestAiInputSchema.parse(input))
+  .handler(async ({ data }) => {
+    try {
+      const resolved = resolveAiConfig(data.aiConfig)
+      if (!resolved) {
+        throw new ApiError(
+          'AI_NOT_CONFIGURED',
+          'Enter an API key (or a custom local base URL) before testing.',
+          400,
+        )
+      }
+      return await testAiProviderConnection(resolved)
+    } catch (err) {
+      encodeServerError(err)
+    }
+  })
+
+/* -------------------------------------------------------------------------- */
+/* Grammar Tree                                                               */
+/* -------------------------------------------------------------------------- */
+
+const GrammarTreeServerInputSchema = GrammarTreeRequestSchema.extend({
+  aiConfig: AiConfigOptionalSchema,
+})
+
+export const grammarTreeFn = createServerFn({ method: 'POST' })
+  .validator((input: unknown) => GrammarTreeServerInputSchema.parse(input))
+  .handler(
+    async ({
+      data,
+    }): Promise<{ mode: 'live' | 'fallback'; data: GrammarTreeResponse | null }> => {
+      try {
+        const aiConfig = resolveAiConfig(data.aiConfig)
+        if (!aiConfig) {
+          return { mode: 'fallback', data: null }
+        }
+
+        const prompt = buildGrammarTreePrompt(
+          data.sentence,
+          data.tree_type,
+          data.language,
+        )
+        const tree = await generateStructuredJson({
+          config: aiConfig,
+          system: prompt.system,
+          user: prompt.user,
+          schema: GrammarTreeResponseSchema,
+        })
+
+        if (await isDbReachable()) {
+          const db = getDb()
+          await db.insert(grammarTreeAnalyses).values({
+            userId: DEFAULT_USER_ID,
+            sentence: tree.sentence,
+            treeType: tree.tree_type,
+            language: data.language,
+            treeJson: tree,
+            confidence: tree.confidence,
+            modelProvider: aiConfig.provider,
+            modelName: aiConfig.model,
+            promptVersion: PROMPT_VERSION,
+          })
+        }
+
+        return { mode: 'live', data: tree }
+      } catch (err) {
+        encodeServerError(err)
+      }
+    },
+  )
+
+/* -------------------------------------------------------------------------- */
+/* Grammar Analysis                                                           */
+/* -------------------------------------------------------------------------- */
+
+const GrammarAnalyzeServerInputSchema = GrammarAnalyzeRequestSchema.extend({
+  aiConfig: AiConfigOptionalSchema,
+})
+
+export const grammarAnalyzeFn = createServerFn({ method: 'POST' })
+  .validator((input: unknown) => GrammarAnalyzeServerInputSchema.parse(input))
+  .handler(
+    async ({
+      data,
+    }): Promise<{
+      mode: 'live' | 'fallback'
+      data: GrammarAnalysisResponse | null
+    }> => {
+      try {
+        const aiConfig = resolveAiConfig(data.aiConfig)
+        if (!aiConfig) {
+          return { mode: 'fallback', data: null }
+        }
+
+        const prompt = buildGrammarAnalyzePrompt(data.sentence, data.language)
+        const analysis = await generateStructuredJson({
+          config: aiConfig,
+          system: prompt.system,
+          user: prompt.user,
+          schema: GrammarAnalysisResponseSchema,
+        })
+
+        if (await isDbReachable()) {
+          const db = getDb()
+          await db.insert(grammarAnalyses).values({
+            userId: DEFAULT_USER_ID,
+            sentence: analysis.sentence,
+            language: data.language,
+            analysisJson: analysis,
+            modelProvider: aiConfig.provider,
+            modelName: aiConfig.model,
+            promptVersion: PROMPT_VERSION,
+          })
+        }
+
+        return { mode: 'live', data: analysis }
+      } catch (err) {
+        encodeServerError(err)
+      }
+    },
+  )
+
+/* -------------------------------------------------------------------------- */
+/* Sentence Mining Analysis                                                   */
+/* -------------------------------------------------------------------------- */
+
+const SentenceMiningServerInputSchema =
+  SentenceMiningAnalyzeRequestSchema.extend({
+    aiConfig: AiConfigOptionalSchema,
+  })
+
+export const sentenceMiningAnalyzeFn = createServerFn({ method: 'POST' })
+  .validator((input: unknown) => SentenceMiningServerInputSchema.parse(input))
+  .handler(
+    async ({
+      data,
+    }): Promise<{
+      mode: 'live' | 'fallback'
+      data: SentenceMiningAnalyzeResponse | null
+    }> => {
+      try {
+        const aiConfig = resolveAiConfig(data.aiConfig)
+        if (!aiConfig) {
+          return { mode: 'fallback', data: null }
+        }
+
+        const prompt = buildSentenceMiningPrompt(
+          data.sentence,
+          data.context,
+          data.language,
+        )
+        const result = await generateStructuredJson({
+          config: aiConfig,
+          system: prompt.system,
+          user: prompt.user,
+          schema: SentenceMiningAnalyzeResponseSchema,
+        })
+
+        return { mode: 'live', data: result }
+      } catch (err) {
+        encodeServerError(err)
+      }
+    },
+  )
+
+/* -------------------------------------------------------------------------- */
+/* Journal Correction & History                                               */
+/* -------------------------------------------------------------------------- */
+
+const JournalCorrectServerInputSchema = CorrectGrammarRequestSchema.extend({
+  aiConfig: AiConfigOptionalSchema,
+  fallbackResult: AiJournalOutputSchema.optional(),
+})
+
+export const journalCorrectFn = createServerFn({ method: 'POST' })
+  .validator((input: unknown) => JournalCorrectServerInputSchema.parse(input))
+  .handler(
+    async ({
+      data,
+    }): Promise<{ mode: 'live' | 'fallback'; entry: JournalEntry | null }> => {
+      try {
+        const aiConfig = resolveAiConfig(data.aiConfig)
+        const dbReady = await isDbReachable()
+
+        if (!aiConfig && !dbReady) {
+          return { mode: 'fallback', entry: null }
+        }
+
+        let evaluated: z.infer<typeof AiJournalOutputSchema>
+        if (aiConfig) {
+          const prompt = buildJournalCorrectPrompt(data.text, data.language)
+          evaluated = await generateStructuredJson({
+            config: aiConfig,
+            system: prompt.system,
+            user: prompt.user,
+            schema: AiJournalOutputSchema,
+          })
+        } else if (data.fallbackResult) {
+          evaluated = data.fallbackResult
+        } else {
+          return { mode: 'fallback', entry: null }
+        }
+
+        const now = new Date()
+        const nowIso = now.toISOString()
+
+        if (!dbReady) {
+          return {
+            mode: 'live',
+            entry: {
+              id: `live-${Date.now().toString(36)}`,
+              original_text: evaluated.original_text,
+              corrected_text: evaluated.corrected_text,
+              is_correct: evaluated.is_correct,
+              hint: evaluated.hint,
+              summary: evaluated.summary,
+              corrections: evaluated.corrections,
+              language: data.language,
+              created_at: nowIso,
+            },
+          }
+        }
+
+        const db = getDb()
+        const [inserted] = await db
+          .insert(journalEntries)
+          .values({
+            userId: DEFAULT_USER_ID,
+            originalText: evaluated.original_text,
+            correctedText: evaluated.corrected_text,
+            isCorrect: evaluated.is_correct,
+            hint: evaluated.hint,
+            summary: evaluated.summary,
+            corrections: evaluated.corrections,
+            language: data.language,
+            modelProvider: aiConfig?.provider ?? 'mock',
+            modelName: aiConfig?.model ?? 'demo',
+            promptVersion: PROMPT_VERSION,
+          })
+          .returning()
+
+        // Upsert recurring error patterns into user_errors
+        for (const item of evaluated.corrections) {
+          const existingRows = await db
+            .select()
+            .from(userErrors)
+            .where(
+              and(
+                eq(userErrors.userId, DEFAULT_USER_ID),
+                eq(userErrors.errorCategory, item.category),
+                eq(userErrors.concept, item.concept),
+              ),
+            )
+            .limit(1)
+          const existing = existingRows.at(0)
+
+          const newExample = {
+            original: item.original,
+            corrected: item.corrected,
+            explanation_id: item.explanation,
+            explanation_en: item.explanation,
+            seen_at: nowIso,
+          }
+
+          if (existing) {
+            await db
+              .update(userErrors)
+              .set({
+                occurrenceCount: existing.occurrenceCount + 1,
+                lastSeenAt: now,
+                examples: [newExample, ...existing.examples].slice(0, 8),
+              })
+              .where(eq(userErrors.id, existing.id))
+          } else {
+            await db.insert(userErrors).values({
+              userId: DEFAULT_USER_ID,
+              errorCategory: item.category,
+              concept: item.concept,
+              occurrenceCount: 1,
+              examples: [newExample],
+              firstSeenAt: now,
+              lastSeenAt: now,
+            })
+          }
+        }
+
+        return {
+          mode: 'live',
+          entry: {
+            id: inserted.id,
+            original_text: inserted.originalText,
+            corrected_text: inserted.correctedText,
+            is_correct: inserted.isCorrect,
+            hint: inserted.hint,
+            summary: inserted.summary,
+            corrections: inserted.corrections,
+            language: inserted.language === 'en' ? 'en' : 'id',
+            created_at: inserted.createdAt.toISOString(),
+          },
+        }
+      } catch (err) {
+        encodeServerError(err)
+      }
+    },
+  )
+
+export const getJournalEntriesFn = createServerFn({ method: 'GET' }).handler(
+  async (): Promise<{
+    storage: 'postgres' | 'fallback'
+    data: JournalListResponse | null
+  }> => {
+    try {
+      if (!(await isDbReachable())) {
+        return { storage: 'fallback', data: null }
+      }
+      const db = getDb()
+      const rows = await db
+        .select()
+        .from(journalEntries)
+        .where(eq(journalEntries.userId, DEFAULT_USER_ID))
+        .orderBy(desc(journalEntries.createdAt))
+        .limit(50)
+
+      return {
+        storage: 'postgres',
+        data: {
+          entries: rows.map((row) => ({
+            id: row.id,
+            original_text: row.originalText,
+            corrected_text: row.correctedText,
+            is_correct: row.isCorrect,
+            hint: row.hint,
+            summary: row.summary,
+            corrections: row.corrections,
+            language: row.language === 'en' ? 'en' : 'id',
+            created_at: row.createdAt.toISOString(),
+          })),
+        },
+      }
+    } catch (err) {
+      encodeServerError(err)
+    }
+  },
+)
+
+const IdInputSchema = z.object({ id: z.string().min(1) })
+
+export const deleteJournalEntryFn = createServerFn({ method: 'POST' })
+  .validator((input: unknown) => IdInputSchema.parse(input))
+  .handler(
+    async ({
+      data,
+    }): Promise<{
+      storage: 'postgres' | 'fallback'
+      data: DeleteResponse | null
+    }> => {
+      try {
+        if (!(await isDbReachable())) {
+          return { storage: 'fallback', data: null }
+        }
+        const db = getDb()
+        await db
+          .delete(journalEntries)
+          .where(
+            and(
+              eq(journalEntries.id, data.id),
+              eq(journalEntries.userId, DEFAULT_USER_ID),
+            ),
+          )
+        return {
+          storage: 'postgres',
+          data: { deleted: true, id: data.id },
+        }
+      } catch (err) {
+        encodeServerError(err)
+      }
+    },
+  )
+
+/* -------------------------------------------------------------------------- */
+/* Learning Items & Automatic FSRS Review Creation                            */
+/* -------------------------------------------------------------------------- */
+
+export const getLearningItemsFn = createServerFn({ method: 'GET' }).handler(
+  async (): Promise<{
+    storage: 'postgres' | 'fallback'
+    data: LearningItemListResponse | null
+  }> => {
+    try {
+      if (!(await isDbReachable())) {
+        return { storage: 'fallback', data: null }
+      }
+      const db = getDb()
+      const rows = await db
+        .select()
+        .from(learningItems)
+        .where(eq(learningItems.userId, DEFAULT_USER_ID))
+        .orderBy(desc(learningItems.createdAt))
+        .limit(200)
+
+      return {
+        storage: 'postgres',
+        data: {
+          items: rows.map((row) => ({
+            id: row.id,
+            item_type: LearningItemTypeSchema.parse(row.itemType),
+            source_text: row.sourceText,
+            target_text: row.targetText,
+            context: row.context,
+            example: row.example ?? undefined,
+            explanation: row.explanation,
+            source_title: row.sourceTitle,
+            source_url: row.sourceUrl,
+            cefr_estimate: row.cefrEstimate
+              ? CefrEstimateSchema.parse(row.cefrEstimate)
+              : null,
+            created_at: row.createdAt.toISOString(),
+            updated_at: row.updatedAt.toISOString(),
+          })),
+        },
+      }
+    } catch (err) {
+      encodeServerError(err)
+    }
+  },
+)
+
+export const createLearningItemFn = createServerFn({ method: 'POST' })
+  .validator((input: unknown) => CreateLearningItemInputSchema.parse(input))
+  .handler(
+    async ({
+      data,
+    }): Promise<{
+      storage: 'postgres' | 'fallback'
+      data: LearningItem | null
+    }> => {
+      try {
+        if (!(await isDbReachable())) {
+          return { storage: 'fallback', data: null }
+        }
+        const db = getDb()
+        const now = new Date()
+
+        const [created] = await db
+          .insert(learningItems)
+          .values({
+            userId: DEFAULT_USER_ID,
+            itemType: data.item_type,
+            sourceText: data.source_text.trim(),
+            targetText: data.target_text.trim(),
+            context: data.context.trim(),
+            example: data.example?.trim() || null,
+            explanation: data.explanation.trim(),
+            sourceTitle: data.source_title?.trim() || null,
+            sourceUrl: data.source_url?.trim() || null,
+            cefrEstimate: data.cefr_estimate ?? null,
+          })
+          .returning()
+
+        // Create corresponding deterministic FSRS review card
+        const format =
+          data.item_type === 'grammar_pattern'
+            ? 'pattern_production'
+            : data.item_type === 'word'
+              ? 'meaning_recall'
+              : data.item_type === 'phrase'
+                ? 'phrase_completion'
+                : 'cloze'
+
+        const excerpt =
+          format === 'cloze' || format === 'phrase_completion'
+            ? created.context.replace(created.sourceText, '_____')
+            : created.sourceText
+
+        const initialCard = createInitialFsrsCard(now)
+
+        await db.insert(reviewStates).values({
+          userId: DEFAULT_USER_ID,
+          learningItemId: created.id,
+          format,
+          prompt:
+            format === 'pattern_production'
+              ? 'Write one short sentence using this saved pattern.'
+              : format === 'meaning_recall'
+                ? 'Recall the meaning of this saved expression in context.'
+                : 'Recall the missing expression from your saved sentence.',
+          focusExcerpt:
+            excerpt === created.context
+              ? `${created.sourceText} — "${created.context}"`
+              : excerpt,
+          hintId: `Konteks: ${created.context}`,
+          hintEn: `Context: ${created.context}`,
+          answer:
+            format === 'meaning_recall'
+              ? created.targetText
+              : `${created.sourceText} — ${created.targetText}`,
+          explanationId: created.explanation,
+          explanationEn: created.explanation,
+          schedulerState: initialCard,
+          dueAt: now,
+          lastReviewAt: null,
+          reviewCount: 0,
+        })
+
+        return {
+          storage: 'postgres',
+          data: {
+            id: created.id,
+            item_type: LearningItemTypeSchema.parse(created.itemType),
+            source_text: created.sourceText,
+            target_text: created.targetText,
+            context: created.context,
+            example: created.example ?? undefined,
+            explanation: created.explanation,
+            source_title: created.sourceTitle,
+            source_url: created.sourceUrl,
+            cefr_estimate: created.cefrEstimate
+              ? CefrEstimateSchema.parse(created.cefrEstimate)
+              : null,
+            created_at: created.createdAt.toISOString(),
+            updated_at: created.updatedAt.toISOString(),
+          },
+        }
+      } catch (err) {
+        encodeServerError(err)
+      }
+    },
+  )
+
+export const deleteLearningItemFn = createServerFn({ method: 'POST' })
+  .validator((input: unknown) => IdInputSchema.parse(input))
+  .handler(
+    async ({
+      data,
+    }): Promise<{
+      storage: 'postgres' | 'fallback'
+      data: DeleteResponse | null
+    }> => {
+      try {
+        if (!(await isDbReachable())) {
+          return { storage: 'fallback', data: null }
+        }
+        const db = getDb()
+        await db
+          .delete(learningItems)
+          .where(
+            and(
+              eq(learningItems.id, data.id),
+              eq(learningItems.userId, DEFAULT_USER_ID),
+            ),
+          )
+        return {
+          storage: 'postgres',
+          data: { deleted: true, id: data.id },
+        }
+      } catch (err) {
+        encodeServerError(err)
+      }
+    },
+  )
+
+/* -------------------------------------------------------------------------- */
+/* Due Reviews & Deterministic FSRS Grading                                   */
+/* -------------------------------------------------------------------------- */
+
+export const getDueReviewsFn = createServerFn({ method: 'GET' }).handler(
+  async (): Promise<{
+    storage: 'postgres' | 'fallback'
+    data: DueReviewsResponse | null
+  }> => {
+    try {
+      if (!(await isDbReachable())) {
+        return { storage: 'fallback', data: null }
+      }
+      const db = getDb()
+      const now = new Date()
+
+      const rows = await db
+        .select({
+          review: reviewStates,
+          item: learningItems,
+        })
+        .from(reviewStates)
+        .innerJoin(
+          learningItems,
+          eq(reviewStates.learningItemId, learningItems.id),
+        )
+        .where(
+          and(
+            eq(reviewStates.userId, DEFAULT_USER_ID),
+            lte(reviewStates.dueAt, now),
+          ),
+        )
+        .orderBy(asc(reviewStates.dueAt))
+        .limit(50)
+
+      return {
+        storage: 'postgres',
+        data: {
+          due_count: rows.length,
+          items: rows.map(({ review, item }) => ({
+            id: review.id,
+            learning_item_id: review.learningItemId,
+            format: ReviewFormatSchema.parse(review.format),
+            item_type: LearningItemTypeSchema.parse(item.itemType),
+            prompt: review.prompt,
+            focus_excerpt: review.focusExcerpt,
+            hint_id: review.hintId,
+            hint_en: review.hintEn,
+            answer: review.answer,
+            explanation_id: review.explanationId,
+            explanation_en: review.explanationEn,
+            source_title: item.sourceTitle,
+            due_at: review.dueAt.toISOString(),
+            review_count: review.reviewCount,
+          })),
+        },
+      }
+    } catch (err) {
+      encodeServerError(err)
+    }
+  },
+)
+
+const GradeReviewServerInputSchema = z.object({
+  id: z.string().min(1),
+  rating: ReviewRatingSchema,
+})
+
+export const gradeReviewFn = createServerFn({ method: 'POST' })
+  .validator((input: unknown) => GradeReviewServerInputSchema.parse(input))
+  .handler(
+    async ({
+      data,
+    }): Promise<{
+      storage: 'postgres' | 'fallback'
+      data: GradeReviewResponse | null
+    }> => {
+      try {
+        if (!(await isDbReachable())) {
+          return { storage: 'fallback', data: null }
+        }
+        const db = getDb()
+        const existingRows = await db
+          .select()
+          .from(reviewStates)
+          .where(
+            and(
+              eq(reviewStates.id, data.id),
+              eq(reviewStates.userId, DEFAULT_USER_ID),
+            ),
+          )
+          .limit(1)
+        const existing = existingRows.at(0)
+
+        if (!existing) {
+          throw new ApiError(
+            'REVIEW_NOT_FOUND',
+            'Review item was not found.',
+            404,
+          )
+        }
+
+        const now = new Date()
+        const graded = gradeFsrsCard(existing.schedulerState, data.rating, now)
+
+        await db
+          .update(reviewStates)
+          .set({
+            schedulerState: graded.nextCard,
+            dueAt: graded.nextDueAt,
+            lastReviewAt: now,
+            reviewCount: existing.reviewCount + 1,
+            updatedAt: now,
+          })
+          .where(eq(reviewStates.id, existing.id))
+
+        return {
+          storage: 'postgres',
+          data: {
+            review_id: existing.id,
+            rating: data.rating,
+            next_due_at: graded.nextDueAt.toISOString(),
+            scheduler_state: toApiFsrsState(graded.nextCard),
+          },
+        }
+      } catch (err) {
+        encodeServerError(err)
+      }
+    },
+  )
+
+/* -------------------------------------------------------------------------- */
+/* Progress / Recurring Error Patterns                                        */
+/* -------------------------------------------------------------------------- */
+
+export const getProgressErrorsFn = createServerFn({ method: 'GET' }).handler(
+  async (): Promise<{
+    storage: 'postgres' | 'fallback'
+    data: ProgressErrorsResponse | null
+  }> => {
+    try {
+      if (!(await isDbReachable())) {
+        return { storage: 'fallback', data: null }
+      }
+      const db = getDb()
+      const rows = await db
+        .select()
+        .from(userErrors)
+        .where(eq(userErrors.userId, DEFAULT_USER_ID))
+        .orderBy(desc(userErrors.occurrenceCount), desc(userErrors.lastSeenAt))
+        .limit(50)
+
+      const total = rows.reduce((sum, r) => sum + r.occurrenceCount, 0)
+
+      return {
+        storage: 'postgres',
+        data: {
+          total_occurrences: total,
+          errors: rows.map((row) => ({
+            id: row.id,
+            category: CorrectionCategorySchema.parse(row.errorCategory),
+            concept: row.concept,
+            count: row.occurrenceCount,
+            first_seen_at: row.firstSeenAt.toISOString(),
+            last_seen_at: row.lastSeenAt.toISOString(),
+            examples: row.examples,
+          })),
+        },
+      }
+    } catch (err) {
+      encodeServerError(err)
+    }
+  },
+)

@@ -1,0 +1,17 @@
+{
+  "name": "Noema — Quiet English Study Desk",
+  "short_name": "Noema",
+  "description": "AI English tutor for intermediate learners with interactive Grammar Trees, writing hints, sentence mining, and FSRS spaced repetition.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F5F4EF",
+  "theme_color": "#C15F3C",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
