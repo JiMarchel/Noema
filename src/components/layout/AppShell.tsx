@@ -1,7 +1,7 @@
-import { useEffect, useState   } from 'react'
-import type {ComponentType, ReactNode} from 'react';
+import { useEffect, useState } from 'react'
+import type { ComponentType, ReactNode } from 'react'
 import { Link, useRouterState } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   BarChart3,
@@ -10,16 +10,24 @@ import {
   Home,
   Languages,
   Layers,
+  LogIn,
+  LogOut,
   Moon,
   MoreHorizontal,
   PenLine,
   Pickaxe,
   Settings,
   Sun,
+  User,
   X,
 } from 'lucide-react'
 import { NoemaLogo } from '#/components/shared/NoemaLogo'
-import { fetchDueReviews, queryKeys } from '#/lib/api'
+import {
+  fetchAuthUser,
+  fetchDueReviews,
+  queryKeys,
+  signOut,
+} from '#/lib/api'
 import { usePreferences } from '#/lib/preferences'
 import { DESK_EASE } from '#/components/shared/StateViews'
 import { cn } from '#/lib/utils'
@@ -93,7 +101,26 @@ const MOBILE_PRIMARY_ITEMS = ALL_NAV_ITEMS.filter((item) =>
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const { language, setLanguage, theme, toggleTheme } = usePreferences()
+  const queryClient = useQueryClient()
   const [moreOpen, setMoreOpen] = useState(false)
+
+  const authQuery = useQuery({
+    queryKey: queryKeys.authUser,
+    queryFn: fetchAuthUser,
+    staleTime: 5 * 60 * 1000,
+  })
+
+  const signOutMutation = useMutation({
+    mutationFn: () => signOut(),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.authUser })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.backendStatus })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dueReviews })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.learningItems })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.journalEntries })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.progressErrors })
+    },
+  })
 
   const dueQuery = useQuery({
     queryKey: queryKeys.dueReviews,
@@ -101,6 +128,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     staleTime: 30_000,
   })
 
+  const authUser = authQuery.data?.user ?? null
+  const authConfigured = authQuery.data?.configured ?? false
   const dueCount = dueQuery.data?.due_count ?? 0
   const isMoreActive = MOBILE_MORE_ITEMS.some((item) => item.to === pathname)
 
@@ -188,7 +217,56 @@ export function AppShell({ children }: { children: ReactNode }) {
             )}
           </nav>
 
-          <div className="border-t border-border px-3 py-3">
+          <div className="space-y-1 border-t border-border px-3 py-3">
+            {authConfigured ? (
+              authUser ? (
+                <div className="flex items-center justify-between gap-2 rounded-md px-3 py-2 text-xs">
+                  <Link
+                    to="/login"
+                    className="flex min-w-0 items-center gap-2 text-foreground no-underline hover:text-primary"
+                    title={authUser.email ?? undefined}
+                  >
+                    <User
+                      className="size-3.5 shrink-0 text-primary"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate font-medium">
+                      {authUser.email ?? 'Signed in'}
+                    </span>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => signOutMutation.mutate()}
+                    disabled={signOutMutation.isPending}
+                    aria-label="Sign out"
+                    title="Sign out"
+                    className="shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <LogOut className="size-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              ) : (
+                <Link
+                  to="/login"
+                  aria-current={
+                    pathname.startsWith('/login') ? 'page' : undefined
+                  }
+                  className={cn(
+                    'flex items-center justify-between rounded-md px-3 py-2 text-sm font-medium no-underline transition-colors duration-200',
+                    pathname.startsWith('/login')
+                      ? 'bg-accent text-foreground'
+                      : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                  )}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <LogIn className="size-4 text-primary" aria-hidden="true" />
+                    <span>{language === 'id' ? 'Masuk' : 'Sign in'}</span>
+                  </span>
+                  <span className="text-xs text-muted-foreground">Guest</span>
+                </Link>
+              )
+            ) : null}
+
             <Link
               to="/settings"
               aria-current={
@@ -282,6 +360,39 @@ export function AppShell({ children }: { children: ReactNode }) {
                 EN
               </button>
             </div>
+
+            {/* Account / Sign-in shortcut */}
+            {authConfigured ? (
+              <Link
+                to="/login"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 text-xs font-medium text-foreground no-underline transition-colors duration-200 hover:bg-accent"
+                title={
+                  authUser
+                    ? `Signed in as ${authUser.email ?? 'user'}`
+                    : 'Sign in to sync with Supabase'
+                }
+              >
+                {authUser ? (
+                  <>
+                    <User
+                      className="size-3.5 text-primary"
+                      aria-hidden="true"
+                    />
+                    <span className="hidden max-w-28 truncate sm:inline">
+                      {authUser.email?.split('@')[0] ?? 'Account'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <LogIn
+                      className="size-3.5 text-primary"
+                      aria-hidden="true"
+                    />
+                    <span>{language === 'id' ? 'Masuk' : 'Sign in'}</span>
+                  </>
+                )}
+              </Link>
+            ) : null}
 
             {/* Theme Toggle */}
             <button
@@ -414,6 +525,35 @@ export function AppShell({ children }: { children: ReactNode }) {
                     </Link>
                   )
                 })}
+                {authConfigured ? (
+                  <Link
+                    to="/login"
+                    onClick={() => setMoreOpen(false)}
+                    className="flex items-center gap-3 rounded-md border-t border-border px-3 pt-3.5 pb-2 text-base font-medium text-muted-foreground no-underline hover:bg-accent/60 hover:text-foreground"
+                  >
+                    {authUser ? (
+                      <>
+                        <User
+                          className="size-5 text-primary"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">
+                          {authUser.email ?? 'Account'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <LogIn
+                          className="size-5 text-primary"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {language === 'id' ? 'Masuk / Daftar' : 'Sign in'}
+                        </span>
+                      </>
+                    )}
+                  </Link>
+                ) : null}
               </div>
             </motion.div>
           </>

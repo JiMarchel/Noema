@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
 import {
@@ -881,15 +881,39 @@ function SettingsPage() {
                 <p className="font-medium text-foreground">
                   {statusQuery.isLoading
                     ? 'Checking database connection…'
-                    : statusQuery.data?.dbConnected
-                      ? `Connected to PostgreSQL (${statusQuery.data.dbHost ?? 'database'})`
-                      : 'PostgreSQL not connected — using local browser storage'}
+                    : statusQuery.data?.dbConnected &&
+                        (!statusQuery.data.authConfigured ||
+                          statusQuery.data.signedIn)
+                      ? `Synced to PostgreSQL (${statusQuery.data.userEmail ?? statusQuery.data.dbHost ?? 'database'})`
+                      : statusQuery.data?.dbConnected &&
+                          statusQuery.data.authConfigured &&
+                          !statusQuery.data.signedIn
+                        ? 'Guest mode — using local browser storage'
+                        : 'PostgreSQL not connected — using local browser storage'}
                 </p>
                 <p className="text-muted-foreground">
-                  {statusQuery.data?.dbConnected
-                    ? 'Learning items, FSRS review states, journal entries, and recurring error patterns are persisted in Postgres.'
-                    : 'Add your Supabase / PostgreSQL DATABASE_URL in .env.local and run `bun run db:push` to persist data in Postgres.'}
+                  {statusQuery.data?.dbConnected &&
+                  (!statusQuery.data.authConfigured ||
+                    statusQuery.data.signedIn)
+                    ? 'Learning items, FSRS review states, journal entries, and recurring error patterns are persisted in your private Supabase Postgres account.'
+                    : statusQuery.data?.dbConnected &&
+                        statusQuery.data.authConfigured &&
+                        !statusQuery.data.signedIn
+                      ? 'Sign in with email & password to sync your study desk to Supabase PostgreSQL across devices.'
+                      : 'Add your Supabase / PostgreSQL DATABASE_URL in .env.local and run `bun run db:push` to persist data in Postgres.'}
                 </p>
+                {statusQuery.data?.authConfigured &&
+                !statusQuery.data.signedIn ? (
+                  <div className="pt-1.5">
+                    <Button asChild size="sm" variant="outline">
+                      <Link to="/login">
+                        {language === 'id'
+                          ? 'Masuk / Daftar akun'
+                          : 'Sign in / Create account'}
+                      </Link>
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             </div>
           </div>

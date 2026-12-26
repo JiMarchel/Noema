@@ -2,6 +2,12 @@ import { apiRequest, decodeServerFnError, isUsingRemoteApi } from './client'
 import { getStoredAiConfig, hasActiveClientAiConfig } from '#/lib/ai-config'
 import type { AiClientConfig } from '#/lib/ai-config'
 import {
+  getAuthUserFn,
+  signInWithPasswordFn,
+  signOutFn,
+  signUpWithPasswordFn,
+} from '#/server/auth-functions'
+import {
   createLearningItemFn,
   deleteJournalEntryFn,
   deleteLearningItemFn,
@@ -100,6 +106,7 @@ export {
 } from './mock-data'
 
 export const queryKeys = {
+  authUser: ['auth', 'user'] as const,
   backendStatus: ['system', 'status'] as const,
   openRouterModels: ['openrouter', 'models'] as const,
   dueReviews: ['reviews', 'due'] as const,
@@ -126,6 +133,22 @@ async function callServerFn<T>(fn: () => Promise<T>): Promise<T> {
   } catch (err) {
     throw decodeServerFnError(err)
   }
+}
+
+export function fetchAuthUser() {
+  return callServerFn(() => getAuthUserFn())
+}
+
+export function signInWithPassword(input: { email: string; password: string }) {
+  return callServerFn(() => signInWithPasswordFn({ data: input }))
+}
+
+export function signUpWithPassword(input: { email: string; password: string }) {
+  return callServerFn(() => signUpWithPasswordFn({ data: input }))
+}
+
+export function signOut() {
+  return callServerFn(() => signOutFn())
 }
 
 export function fetchBackendStatus() {

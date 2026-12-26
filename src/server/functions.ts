@@ -67,6 +67,10 @@ import {
   gradeFsrsCard,
   toApiFsrsState,
 } from '#/server/fsrs'
+import {
+  getVerifiedAuthUser,
+  isSupabaseAuthConfigured,
+} from '#/server/supabase'
 
 const AiConfigOptionalSchema = AiClientConfigSchema.partial().optional()
 
@@ -109,6 +113,19 @@ async function isDbReachable(): Promise<boolean> {
   return status.connected
 }
 
+/**
+ * Returns the verified user_id to scope Postgres queries, or null if Postgres
+ * is unreachable OR if Supabase Auth is enabled and the visitor is a guest.
+ */
+async function resolveDbUserId(): Promise<string | null> {
+  if (!(await isDbReachable())) return null
+  if (isSupabaseAuthConfigured()) {
+    const user = await getVerifiedAuthUser()
+    return user ? user.id : null
+  }
+  return DEFAULT_USER_ID
+}
+
 /* -------------------------------------------------------------------------- */
 /* System Status & AI Connection Test                                         */
 /* -------------------------------------------------------------------------- */
@@ -118,10 +135,15 @@ export const getBackendStatusFn = createServerFn({ method: 'GET' }).handler(
     const dbStatus = await testDatabaseConnection()
     cachedDbOk = { ok: dbStatus.connected, checkedAt: Date.now() }
     const envAi = resolveAiConfig(undefined)
+    const authConfigured = isSupabaseAuthConfigured()
+    const authUser = authConfigured ? await getVerifiedAuthUser() : null
     return {
       dbConnected: dbStatus.connected,
       dbHost: dbStatus.host,
       dbError: dbStatus.error ?? null,
+      authConfigured,
+      signedIn: authUser !== null,
+      userEmail: authUser?.email ?? null,
       envAiConfigured: envAi !== null,
       envAiProvider: envAi?.provider ?? null,
       envAiModel: envAi?.model ?? null,
@@ -352,17 +374,17 @@ export const grammarTreeFn = createServerFn({ method: 'POST' })
     }> => {
       try {
         const normalizedSentence = data.sentence.trim().replace(/\s+/g, ' ')
-        const dbReady = await isDbReachable()
+        const dbUserId = await resolveDbUserId()
 
         // 1. Reuse saved tree from Postgres first (zero AI cost)
-        if (!data.forceRefresh && dbReady) {
+        if (!data.forceRefresh && dbUserId) {
           const db = getDb()
           const cachedRows = await db
             .select()
             .from(grammarTreeAnalyses)
             .where(
               and(
-                eq(grammarTreeAnalyses.userId, DEFAULT_USER_ID),
+                eq(grammarTreeAnalyses.userId, dbUserId),
                 eq(grammarTreeAnalyses.sentence, normalizedSentence),
                 eq(grammarTreeAnalyses.treeType, data.tree_type),
                 eq(grammarTreeAnalyses.language, data.language),
@@ -395,10 +417,10 @@ export const grammarTreeFn = createServerFn({ method: 'POST' })
           schema: GrammarTreeResponseSchema,
         })
 
-        if (dbReady) {
+        if (dbUserId) {
           const db = getDb()
           await db.insert(grammarTreeAnalyses).values({
-            userId: DEFAULT_USER_ID,
+            userId: dbUserId,
             sentence: normalizedSentence,
             treeType: tree.tree_type,
             language: data.language,
@@ -437,17 +459,17 @@ export const grammarAnalyzeFn = createServerFn({ method: 'POST' })
     }> => {
       try {
         const normalizedSentence = data.sentence.trim().replace(/\s+/g, ' ')
-        const dbReady = await isDbReachable()
+        const dbUserId = await resolveDbUserId()
 
         // 1. Reuse saved grammar analysis from Postgres first (zero AI cost)
-        if (!data.forceRefresh && dbReady) {
+        if (!data.forceRefresh && dbUserId) {
           const db = getDb()
           const cachedRows = await db
             .select()
             .from(grammarAnalyses)
             .where(
               and(
-                eq(grammarAnalyses.userId, DEFAULT_USER_ID),
+                eq(grammarAnalyses.userId, dbUserId),
                 eq(grammarAnalyses.sentence, normalizedSentence),
                 eq(grammarAnalyses.language, data.language),
               ),
@@ -477,10 +499,10 @@ export const grammarAnalyzeFn = createServerFn({ method: 'POST' })
           schema: GrammarAnalysisResponseSchema,
         })
 
-        if (dbReady) {
+        if (dbUserId) {
           const db = getDb()
           await db.insert(grammarAnalyses).values({
-            userId: DEFAULT_USER_ID,
+            userId: dbUserId,
             sentence: normalizedSentence,
             language: data.language,
             analysisJson: analysis,
@@ -557,9 +579,9 @@ export const journalCorrectFn = createServerFn({ method: 'POST' })
     }): Promise<{ mode: 'live' | 'fallback'; entry: JournalEntry | null }> => {
       try {
         const aiConfig = resolveAiConfig(data.aiConfig)
-        const dbReady = await isDbReachable()
+        const dbUserId = await resolveDbUserId()
 
-        if (!aiConfig && !dbReady) {
+        if (!aiConfig && !dbUserId) {
           return { mode: 'fallback', entry: null }
         }
 
@@ -581,7 +603,7 @@ export const journalCorrectFn = createServerFn({ method: 'POST' })
         const now = new Date()
         const nowIso = now.toISOString()
 
-        if (!dbReady) {
+        if (!dbUserId) {
           return {
             mode: 'live',
             entry: {
@@ -602,7 +624,7 @@ export const journalCorrectFn = createServerFn({ method: 'POST' })
         const [inserted] = await db
           .insert(journalEntries)
           .values({
-            userId: DEFAULT_USER_ID,
+            userId: dbUserId,
             originalText: evaluated.original_text,
             correctedText: evaluated.corrected_text,
             isCorrect: evaluated.is_correct,
@@ -623,7 +645,7 @@ export const journalCorrectFn = createServerFn({ method: 'POST' })
             .from(userErrors)
             .where(
               and(
-                eq(userErrors.userId, DEFAULT_USER_ID),
+                eq(userErrors.userId, dbUserId),
                 eq(userErrors.errorCategory, item.category),
                 eq(userErrors.concept, item.concept),
               ),
@@ -650,7 +672,7 @@ export const journalCorrectFn = createServerFn({ method: 'POST' })
               .where(eq(userErrors.id, existing.id))
           } else {
             await db.insert(userErrors).values({
-              userId: DEFAULT_USER_ID,
+              userId: dbUserId,
               errorCategory: item.category,
               concept: item.concept,
               occurrenceCount: 1,
@@ -687,14 +709,15 @@ export const getJournalEntriesFn = createServerFn({ method: 'GET' }).handler(
     data: JournalListResponse | null
   }> => {
     try {
-      if (!(await isDbReachable())) {
+      const dbUserId = await resolveDbUserId()
+      if (!dbUserId) {
         return { storage: 'fallback', data: null }
       }
       const db = getDb()
       const rows = await db
         .select()
         .from(journalEntries)
-        .where(eq(journalEntries.userId, DEFAULT_USER_ID))
+        .where(eq(journalEntries.userId, dbUserId))
         .orderBy(desc(journalEntries.createdAt))
         .limit(50)
 
@@ -732,7 +755,8 @@ export const deleteJournalEntryFn = createServerFn({ method: 'POST' })
       data: DeleteResponse | null
     }> => {
       try {
-        if (!(await isDbReachable())) {
+        const dbUserId = await resolveDbUserId()
+        if (!dbUserId) {
           return { storage: 'fallback', data: null }
         }
         const db = getDb()
@@ -741,7 +765,7 @@ export const deleteJournalEntryFn = createServerFn({ method: 'POST' })
           .where(
             and(
               eq(journalEntries.id, data.id),
-              eq(journalEntries.userId, DEFAULT_USER_ID),
+              eq(journalEntries.userId, dbUserId),
             ),
           )
         return {
@@ -764,14 +788,15 @@ export const getLearningItemsFn = createServerFn({ method: 'GET' }).handler(
     data: LearningItemListResponse | null
   }> => {
     try {
-      if (!(await isDbReachable())) {
+      const dbUserId = await resolveDbUserId()
+      if (!dbUserId) {
         return { storage: 'fallback', data: null }
       }
       const db = getDb()
       const rows = await db
         .select()
         .from(learningItems)
-        .where(eq(learningItems.userId, DEFAULT_USER_ID))
+        .where(eq(learningItems.userId, dbUserId))
         .orderBy(desc(learningItems.createdAt))
         .limit(200)
 
@@ -812,7 +837,8 @@ export const createLearningItemFn = createServerFn({ method: 'POST' })
       data: LearningItem | null
     }> => {
       try {
-        if (!(await isDbReachable())) {
+        const dbUserId = await resolveDbUserId()
+        if (!dbUserId) {
           return { storage: 'fallback', data: null }
         }
         const db = getDb()
@@ -821,7 +847,7 @@ export const createLearningItemFn = createServerFn({ method: 'POST' })
         const [created] = await db
           .insert(learningItems)
           .values({
-            userId: DEFAULT_USER_ID,
+            userId: dbUserId,
             itemType: data.item_type,
             sourceText: data.source_text.trim(),
             targetText: data.target_text.trim(),
@@ -852,7 +878,7 @@ export const createLearningItemFn = createServerFn({ method: 'POST' })
         const initialCard = createInitialFsrsCard(now)
 
         await db.insert(reviewStates).values({
-          userId: DEFAULT_USER_ID,
+          userId: dbUserId,
           learningItemId: created.id,
           format,
           prompt:
@@ -914,7 +940,8 @@ export const deleteLearningItemFn = createServerFn({ method: 'POST' })
       data: DeleteResponse | null
     }> => {
       try {
-        if (!(await isDbReachable())) {
+        const dbUserId = await resolveDbUserId()
+        if (!dbUserId) {
           return { storage: 'fallback', data: null }
         }
         const db = getDb()
@@ -923,7 +950,7 @@ export const deleteLearningItemFn = createServerFn({ method: 'POST' })
           .where(
             and(
               eq(learningItems.id, data.id),
-              eq(learningItems.userId, DEFAULT_USER_ID),
+              eq(learningItems.userId, dbUserId),
             ),
           )
         return {
@@ -946,7 +973,8 @@ export const getDueReviewsFn = createServerFn({ method: 'GET' }).handler(
     data: DueReviewsResponse | null
   }> => {
     try {
-      if (!(await isDbReachable())) {
+      const dbUserId = await resolveDbUserId()
+      if (!dbUserId) {
         return { storage: 'fallback', data: null }
       }
       const db = getDb()
@@ -964,7 +992,7 @@ export const getDueReviewsFn = createServerFn({ method: 'GET' }).handler(
         )
         .where(
           and(
-            eq(reviewStates.userId, DEFAULT_USER_ID),
+            eq(reviewStates.userId, dbUserId),
             lte(reviewStates.dueAt, now),
           ),
         )
@@ -1014,7 +1042,8 @@ export const gradeReviewFn = createServerFn({ method: 'POST' })
       data: GradeReviewResponse | null
     }> => {
       try {
-        if (!(await isDbReachable())) {
+        const dbUserId = await resolveDbUserId()
+        if (!dbUserId) {
           return { storage: 'fallback', data: null }
         }
         const db = getDb()
@@ -1024,7 +1053,7 @@ export const gradeReviewFn = createServerFn({ method: 'POST' })
           .where(
             and(
               eq(reviewStates.id, data.id),
-              eq(reviewStates.userId, DEFAULT_USER_ID),
+              eq(reviewStates.userId, dbUserId),
             ),
           )
           .limit(1)
@@ -1077,14 +1106,15 @@ export const getProgressErrorsFn = createServerFn({ method: 'GET' }).handler(
     data: ProgressErrorsResponse | null
   }> => {
     try {
-      if (!(await isDbReachable())) {
+      const dbUserId = await resolveDbUserId()
+      if (!dbUserId) {
         return { storage: 'fallback', data: null }
       }
       const db = getDb()
       const rows = await db
         .select()
         .from(userErrors)
-        .where(eq(userErrors.userId, DEFAULT_USER_ID))
+        .where(eq(userErrors.userId, dbUserId))
         .orderBy(desc(userErrors.occurrenceCount), desc(userErrors.lastSeenAt))
         .limit(50)
 
