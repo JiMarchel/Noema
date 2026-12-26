@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as GrammarTreeRouteImport } from './routes/grammar-tree'
 import { Route as GuideRouteImport } from './routes/guide'
 import { Route as JournalRouteImport } from './routes/journal'
+import { Route as LoginRouteImport } from './routes/login'
 import { Route as MiningRouteImport } from './routes/mining'
 import { Route as ProgressRouteImport } from './routes/progress'
 import { Route as ReviewRouteImport } from './routes/review'
@@ -36,6 +37,11 @@ const GuideRoute = GuideRouteImport.update({
 const JournalRoute = JournalRouteImport.update({
   id: '/journal',
   path: '/journal',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LoginRoute = LoginRouteImport.update({
+  id: '/login',
+  path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
 const MiningRoute = MiningRouteImport.update({
@@ -64,6 +70,7 @@ export interface FileRoutesByFullPath {
   '/grammar-tree': typeof GrammarTreeRoute
   '/guide': typeof GuideRoute
   '/journal': typeof JournalRoute
+  '/login': typeof LoginRoute
   '/mining': typeof MiningRoute
   '/progress': typeof ProgressRoute
   '/review': typeof ReviewRoute
@@ -74,6 +81,7 @@ export interface FileRoutesByTo {
   '/grammar-tree': typeof GrammarTreeRoute
   '/guide': typeof GuideRoute
   '/journal': typeof JournalRoute
+  '/login': typeof LoginRoute
   '/mining': typeof MiningRoute
   '/progress': typeof ProgressRoute
   '/review': typeof ReviewRoute
@@ -85,6 +93,7 @@ export interface FileRoutesById {
   '/grammar-tree': typeof GrammarTreeRoute
   '/guide': typeof GuideRoute
   '/journal': typeof JournalRoute
+  '/login': typeof LoginRoute
   '/mining': typeof MiningRoute
   '/progress': typeof ProgressRoute
   '/review': typeof ReviewRoute
@@ -97,6 +106,7 @@ export interface FileRouteTypes {
     | '/grammar-tree'
     | '/guide'
     | '/journal'
+    | '/login'
     | '/mining'
     | '/progress'
     | '/review'
@@ -107,6 +117,7 @@ export interface FileRouteTypes {
     | '/grammar-tree'
     | '/guide'
     | '/journal'
+    | '/login'
     | '/mining'
     | '/progress'
     | '/review'
@@ -117,6 +128,7 @@ export interface FileRouteTypes {
     | '/grammar-tree'
     | '/guide'
     | '/journal'
+    | '/login'
     | '/mining'
     | '/progress'
     | '/review'
@@ -128,6 +140,7 @@ export interface RootRouteChildren {
   GrammarTreeRoute: typeof GrammarTreeRoute
   GuideRoute: typeof GuideRoute
   JournalRoute: typeof JournalRoute
+  LoginRoute: typeof LoginRoute
   MiningRoute: typeof MiningRoute
   ProgressRoute: typeof ProgressRoute
   ReviewRoute: typeof ReviewRoute
@@ -162,6 +175,13 @@ declare module '@tanstack/react-router' {
       path: '/journal'
       fullPath: '/journal'
       preLoaderRoute: typeof JournalRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/login': {
+      id: '/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/mining': {
@@ -200,6 +220,7 @@ const rootRouteChildren: RootRouteChildren = {
   GrammarTreeRoute: GrammarTreeRoute,
   GuideRoute: GuideRoute,
   JournalRoute: JournalRoute,
+  LoginRoute: LoginRoute,
   MiningRoute: MiningRoute,
   ProgressRoute: ProgressRoute,
   ReviewRoute: ReviewRoute,

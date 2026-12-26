@@ -20,10 +20,11 @@ bun run dev
 
 Open `http://localhost:3000`.
 
-## Database setup (Supabase or any PostgreSQL)
+## Database & Auth setup (Supabase or any PostgreSQL)
 
 1. Put your PostgreSQL connection string in `.env.local` as `DATABASE_URL` (for Supabase, copy the **Session** or **Transaction Pooler** URI from **Dashboard → Connect**).
-2. Push the schema (or run the SQL migration in [drizzle/0000_noema_init.sql](file:///home/marchel/Coding/ts/noema/drizzle/0000_noema_init.sql)):
+2. Add `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` in `.env.local` to enable **Supabase Auth (Email + Password)** with per-user `user_id` isolation. Visitors who haven't signed in can still study in Guest mode using local browser storage.
+3. Push the schema (or run the SQL migration in [drizzle/0000_noema_init.sql](file:///home/marchel/Coding/ts/noema/drizzle/0000_noema_init.sql)):
 
 ```bash
 bun run db:push
