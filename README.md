@@ -38,7 +38,9 @@ All tables in `public` have Row Level Security (RLS) enabled in the SQL migratio
 
 - Open **Settings → AI Provider & API Key (BYOK)** in the web app.
 - Either click **Connect with OpenRouter** (official OAuth PKCE login — no manual key copying needed), or manually enter your own key for **DeepSeek**, **Google Gemini**, **OpenAI**, **OpenRouter**, **Anthropic Claude**, or **Custom / Local (Ollama, Groq, LM Studio)**.
-- Your API key is stored strictly in your browser's `localStorage` (`noema:ai-config:v1`), sent per request to Noema's server function to avoid CORS issues, and never persisted to Postgres or logged.
+- Choose where your API key is stored:
+  - **This browser only (`localStorage`):** never written to any database.
+  - **Account cloud (encrypted in Postgres):** encrypted at rest on the server with **AES-256-GCM** using `AI_KEY_ENCRYPTION_SECRET` so it syncs across browsers/devices without ever returning plaintext keys to the client.
 - Self-hosters may optionally set `AI_PROVIDER`, `AI_API_KEY`, `AI_MODEL`, and `AI_BASE_URL` in `.env.local` instead.
 
 ## Architecture overview

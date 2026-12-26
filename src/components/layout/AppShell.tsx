@@ -34,7 +34,7 @@ import { cn } from '#/lib/utils'
 
 interface NavItem {
   to:
-    | '/'
+    | '/dashboard'
     | '/journal'
     | '/mining'
     | '/grammar-tree'
@@ -48,7 +48,7 @@ interface NavItem {
 }
 
 const ALL_NAV_ITEMS: NavItem[] = [
-  { to: '/', label: 'Dashboard', shortLabel: 'Home', icon: Home },
+  { to: '/dashboard', label: 'Dashboard', shortLabel: 'Home', icon: Home },
   { to: '/journal', label: 'Journal', shortLabel: 'Journal', icon: PenLine },
   {
     to: '/mining',
@@ -84,7 +84,7 @@ const ALL_NAV_ITEMS: NavItem[] = [
 ]
 
 const MOBILE_PRIMARY_ROUTES = new Set<NavItem['to']>([
-  '/',
+  '/dashboard',
   '/grammar-tree',
   '/journal',
   '/review',
@@ -125,6 +125,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const dueQuery = useQuery({
     queryKey: queryKeys.dueReviews,
     queryFn: fetchDueReviews,
+    enabled: pathname !== '/',
     staleTime: 30_000,
   })
 
@@ -146,8 +147,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [moreOpen])
 
+  // Render the public Landing Page without the study-desk sidebar/bottom bar
+  if (pathname === '/') {
+    return <>{children}</>
+  }
+
   const activeItem = ALL_NAV_ITEMS.find((item) =>
-    item.to === '/' ? pathname === '/' : pathname.startsWith(item.to),
+    pathname.startsWith(item.to),
   )
 
   return (
@@ -179,10 +185,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             {ALL_NAV_ITEMS.filter((item) => item.to !== '/settings').map(
               (item) => {
                 const Icon = item.icon
-                const isActive =
-                  item.to === '/'
-                    ? pathname === '/'
-                    : pathname.startsWith(item.to)
+                const isActive = pathname.startsWith(item.to)
 
                 return (
                   <Link
@@ -431,8 +434,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="grid grid-cols-5">
           {MOBILE_PRIMARY_ITEMS.map((item) => {
             const Icon = item.icon
-            const isActive =
-              item.to === '/' ? pathname === '/' : pathname.startsWith(item.to)
+            const isActive = pathname.startsWith(item.to)
             return (
               <Link
                 key={item.to}

@@ -189,3 +189,20 @@ export const userErrors = pgTable(
     ),
   ],
 )
+
+export const userAiSettings = pgTable(
+  'user_ai_settings',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: text('user_id').notNull(),
+    provider: text('provider').notNull(),
+    model: text('model').notNull(),
+    baseUrl: text('base_url').notNull(),
+    encryptedApiKey: text('encrypted_api_key'),
+    keyHint: text('key_hint'),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [uniqueIndex('user_ai_settings_user_uidx').on(table.userId)],
+)

@@ -4,14 +4,17 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
 import {
   Check,
+  Cloud,
   Database,
   ExternalLink,
   Eye,
   EyeOff,
+  HardDrive,
   KeyRound,
   Moon,
   RotateCcw,
   Search,
+  ShieldCheck,
   Sparkles,
   Sun,
   Trash2,
@@ -32,11 +35,14 @@ import {
   startOpenRouterOAuth,
 } from '#/lib/openrouter-auth'
 import {
+  deleteCloudAiSettings,
   exchangeOpenRouterCode,
   extractApiError,
   fetchBackendStatus,
+  fetchCloudAiSettings,
   fetchOpenRouterModels,
   queryKeys,
+  saveCloudAiSettings,
   testAiConnection,
 } from '#/lib/api'
 import { COLOR_PALETTES, usePreferences } from '#/lib/preferences'
@@ -85,8 +91,9 @@ function SettingsPage() {
     usePreferences()
   const queryClient = useQueryClient()
 
-  // BYOK AI config state (stored strictly in browser localStorage)
+  // BYOK AI config state (supports browser localStorage OR encrypted cloud DB)
   const [aiConfig, setAiConfig] = useState<AiClientConfig>(getDefaultAiConfig)
+  const [storageMode, setStorageMode] = useState<'browser' | 'cloud'>('browser')
   const [showKey, setShowKey] = useState(false)
   const [savedNotice, setSavedNotice] = useState(false)
   const [resetDone, setResetDone] = useState(false)
@@ -99,10 +106,60 @@ function SettingsPage() {
     | { status: 'error'; message: string }
   >({ status: 'idle' })
   const handledCodeRef = useRef<string | null>(null)
+  const hydratedCloudRef = useRef(false)
 
   useEffect(() => {
     setAiConfig(getStoredAiConfig())
   }, [])
+
+  const cloudAiQuery = useQuery({
+    queryKey: queryKeys.cloudAiSettings,
+    queryFn: fetchCloudAiSettings,
+  })
+
+  // Hydrate cloud AI settings automatically when user opens Settings on a new browser
+  useEffect(() => {
+    const cloud = cloudAiQuery.data?.settings
+    if (!cloud || hydratedCloudRef.current) return
+    hydratedCloudRef.current = true
+    const localCfg = getStoredAiConfig()
+    if (!hasActiveClientAiConfig(localCfg)) {
+      setStorageMode('cloud')
+      setAiConfig({
+        provider: cloud.provider,
+        model: cloud.model,
+        baseUrl: cloud.baseUrl,
+        apiKey: '',
+      })
+    }
+  }, [cloudAiQuery.data?.settings])
+
+  const saveCloudMutation = useMutation({
+    mutationFn: (payload: {
+      provider: AiProviderId
+      model: string
+      baseUrl: string
+      apiKey?: string
+    }) => saveCloudAiSettings(payload),
+    onSuccess: () => {
+      clearStoredAiConfig()
+      setAiConfig((prev) => ({ ...prev, apiKey: '' }))
+      setSavedNotice(true)
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.cloudAiSettings,
+      })
+      setTimeout(() => setSavedNotice(false), 3000)
+    },
+  })
+
+  const deleteCloudMutation = useMutation({
+    mutationFn: () => deleteCloudAiSettings(),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.cloudAiSettings,
+      })
+    },
+  })
 
   // Handle OpenRouter OAuth PKCE callback (?code=...)
   useEffect(() => {
@@ -125,20 +182,47 @@ function SettingsPage() {
     setOauthState({ status: 'connecting' })
 
     void exchangeOpenRouterCode({ code: oauthCode, codeVerifier })
-      .then(({ key }) => {
+      .then(async ({ key }) => {
         const openRouterPreset = getProviderPreset('openrouter')
         const prev = getStoredAiConfig()
-        const nextConfig: AiClientConfig = {
-          provider: 'openrouter',
-          apiKey: key,
-          model:
-            prev.provider === 'openrouter' && prev.model.trim()
-              ? prev.model.trim()
-              : openRouterPreset.defaultModel,
-          baseUrl: openRouterPreset.defaultBaseUrl,
+        const model =
+          prev.provider === 'openrouter' && prev.model.trim()
+            ? prev.model.trim()
+            : openRouterPreset.defaultModel
+
+        const preferCloud =
+          typeof window !== 'undefined' &&
+          window.sessionStorage.getItem('noema:ai-storage-pref') === 'cloud'
+
+        if (preferCloud) {
+          await saveCloudAiSettings({
+            provider: 'openrouter',
+            model,
+            baseUrl: openRouterPreset.defaultBaseUrl,
+            apiKey: key,
+          })
+          clearStoredAiConfig()
+          setStorageMode('cloud')
+          setAiConfig({
+            provider: 'openrouter',
+            apiKey: '',
+            model,
+            baseUrl: openRouterPreset.defaultBaseUrl,
+          })
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.cloudAiSettings,
+          })
+        } else {
+          const nextConfig: AiClientConfig = {
+            provider: 'openrouter',
+            apiKey: key,
+            model,
+            baseUrl: openRouterPreset.defaultBaseUrl,
+          }
+          saveStoredAiConfig(nextConfig)
+          setStorageMode('browser')
+          setAiConfig(nextConfig)
         }
-        saveStoredAiConfig(nextConfig)
-        setAiConfig(nextConfig)
         setOauthState({ status: 'connected' })
       })
       .catch((err: unknown) => {
@@ -154,6 +238,9 @@ function SettingsPage() {
 
   async function handleConnectOpenRouter() {
     try {
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.setItem('noema:ai-storage-pref', storageMode)
+      }
       setOauthState({ status: 'connecting' })
       await startOpenRouterOAuth()
     } catch (err) {
@@ -200,11 +287,23 @@ function SettingsPage() {
   )
 
   const testMutation = useMutation({
-    mutationFn: () => testAiConnection(aiConfig),
+    mutationFn: () =>
+      testAiConnection(
+        storageMode === 'cloud' && !aiConfig.apiKey.trim()
+          ? {
+              provider: aiConfig.provider,
+              model: aiConfig.model,
+              baseUrl: aiConfig.baseUrl,
+            }
+          : aiConfig,
+      ),
   })
 
   const currentPreset = getProviderPreset(aiConfig.provider)
   const hasClientKey = hasActiveClientAiConfig(aiConfig)
+  const cloudSettings = cloudAiQuery.data?.settings ?? null
+  const canUseCloud = cloudAiQuery.data?.canUseCloud ?? false
+  const encryptionReady = cloudAiQuery.data?.encryptionReady ?? false
 
   function handleProviderChange(nextProvider: AiProviderId) {
     const preset = getProviderPreset(nextProvider)
@@ -220,11 +319,24 @@ function SettingsPage() {
 
   function handleSaveAiConfig(e: React.FormEvent) {
     e.preventDefault()
+    const cleanModel = aiConfig.model.trim() || currentPreset.defaultModel
+    const cleanBaseUrl = aiConfig.baseUrl.trim() || currentPreset.defaultBaseUrl
+
+    if (storageMode === 'cloud') {
+      saveCloudMutation.mutate({
+        provider: aiConfig.provider,
+        model: cleanModel,
+        baseUrl: cleanBaseUrl,
+        apiKey: aiConfig.apiKey.trim() || undefined,
+      })
+      return
+    }
+
     saveStoredAiConfig({
       provider: aiConfig.provider,
       apiKey: aiConfig.apiKey.trim(),
-      model: aiConfig.model.trim() || currentPreset.defaultModel,
-      baseUrl: aiConfig.baseUrl.trim() || currentPreset.defaultBaseUrl,
+      model: cleanModel,
+      baseUrl: cleanBaseUrl,
     })
     setSavedNotice(true)
     setTimeout(() => setSavedNotice(false), 3000)
@@ -232,6 +344,9 @@ function SettingsPage() {
 
   function handleClearAiConfig() {
     clearStoredAiConfig()
+    if (cloudSettings) {
+      deleteCloudMutation.mutate()
+    }
     setAiConfig(getDefaultAiConfig())
     setSavedNotice(false)
     testMutation.reset()
@@ -278,18 +393,125 @@ function SettingsPage() {
                 <Sparkles className="size-3.5" aria-hidden="true" />
                 {hasClientKey
                   ? `${currentPreset.name} · Browser key`
-                  : statusQuery.data?.envAiConfigured
-                    ? `${statusQuery.data.envAiProvider} · Server env`
-                    : language === 'id'
-                      ? 'Mode demo offline'
-                      : 'Offline demo mode'}
+                  : cloudSettings?.hasSavedKey
+                    ? `${getProviderPreset(cloudSettings.provider).name} · Cloud encrypted (${cloudSettings.keyHint ?? 'saved'})`
+                    : statusQuery.data?.envAiConfigured
+                      ? `${statusQuery.data.envAiProvider} · Server env`
+                      : language === 'id'
+                        ? 'Mode demo offline'
+                        : 'Offline demo mode'}
               </span>
             </div>
             <p className="max-w-2xl text-base text-muted-foreground">
               {language === 'id'
-                ? 'Pilih penyedia AI apa saja (DeepSeek, Gemini, OpenAI, OpenRouter, Claude, atau Ollama lokal). API key disimpan hanya di localStorage browser-mu dan tidak pernah disimpan ke database atau log server.'
-                : 'Use any AI provider (DeepSeek, Gemini, OpenAI, OpenRouter, Claude, or local Ollama). Your API key stays strictly in your browser’s localStorage and is never written to the database or server logs.'}
+                ? 'Pilih penyedia AI apa saja (OpenRouter, DeepSeek, Gemini, OpenAI, Claude, atau Ollama lokal). Kamu bebas memilih menyimpan API key hanya di browser ini, atau dienkripsi AES-256-GCM di akun Supabase-mu agar otomatis ikut saat ganti browser.'
+                : 'Use any AI provider (OpenRouter, DeepSeek, Gemini, OpenAI, Claude, or local Ollama). Choose whether to keep your API key in this browser only, or sync it encrypted (AES-256-GCM) to your Supabase account.'}
             </p>
+          </div>
+
+          {/* Storage Location Choice: Browser vs Cloud Encrypted DB */}
+          <div className="space-y-3 rounded-lg border border-border bg-surface p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-medium text-foreground">
+                {language === 'id'
+                  ? 'Di mana API key disimpan?'
+                  : 'Where should your API key be stored?'}
+              </p>
+              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                <ShieldCheck className="size-3.5 text-primary" aria-hidden="true" />
+                {storageMode === 'cloud'
+                  ? 'AES-256-GCM encrypted at rest'
+                  : 'Local browser only'}
+              </span>
+            </div>
+
+            <div
+              role="radiogroup"
+              aria-label="API key storage location"
+              className="grid gap-2.5 sm:grid-cols-2"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={storageMode === 'browser'}
+                onClick={() => setStorageMode('browser')}
+                className={cn(
+                  'flex items-start gap-3 rounded-md border p-3.5 text-left transition-colors',
+                  storageMode === 'browser'
+                    ? 'border-primary bg-accent/60'
+                    : 'border-border bg-background hover:bg-accent/35',
+                )}
+              >
+                <HardDrive
+                  className="mt-0.5 size-4 shrink-0 text-primary"
+                  aria-hidden="true"
+                />
+                <div className="space-y-0.5">
+                  <p className="text-sm font-medium text-foreground">
+                    {language === 'id'
+                      ? 'Browser ini saja (localStorage)'
+                      : 'This browser only (localStorage)'}
+                  </p>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {language === 'id'
+                      ? 'Tidak pernah ditulis ke database. Cocok untuk privasi maksimal atau mode tamu.'
+                      : 'Never written to any database. Best for guest mode or device-only privacy.'}
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={storageMode === 'cloud'}
+                disabled={!canUseCloud || !encryptionReady}
+                onClick={() => setStorageMode('cloud')}
+                className={cn(
+                  'flex items-start gap-3 rounded-md border p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+                  storageMode === 'cloud'
+                    ? 'border-primary bg-accent/60'
+                    : 'border-border bg-background hover:bg-accent/35',
+                )}
+              >
+                <Cloud
+                  className="mt-0.5 size-4 shrink-0 text-primary"
+                  aria-hidden="true"
+                />
+                <div className="space-y-0.5">
+                  <p className="text-sm font-medium text-foreground">
+                    {language === 'id'
+                      ? 'Akun cloud (terenkripsi di DB)'
+                      : 'Account cloud (encrypted in DB)'}
+                  </p>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {!canUseCloud
+                      ? language === 'id'
+                        ? 'Masuk ke akun dulu untuk menyinkronkan API key terenkripsi antar browser.'
+                        : 'Sign in first to sync an encrypted API key across browsers.'
+                      : !encryptionReady
+                        ? language === 'id'
+                          ? 'Server belum mengatur AI_KEY_ENCRYPTION_SECRET.'
+                          : 'Server AI_KEY_ENCRYPTION_SECRET is not configured yet.'
+                        : language === 'id'
+                          ? 'Dienkripsi AES-256-GCM di server. Key asli tidak pernah dikirim balik ke browser.'
+                          : 'Encrypted with AES-256-GCM on the server; plaintext is never returned to the browser.'}
+                  </p>
+                </div>
+              </button>
+            </div>
+
+            {!canUseCloud && statusQuery.data?.authConfigured ? (
+              <div className="pt-1">
+                <Link
+                  to="/login"
+                  className="text-xs font-medium text-primary no-underline hover:underline"
+                >
+                  {language === 'id'
+                    ? 'Masuk sekarang untuk mengaktifkan sinkronisasi cloud →'
+                    : 'Sign in to enable encrypted cloud sync →'}
+                </Link>
+              </div>
+            ) : null}
           </div>
 
           {/* Quick 1-Click Connect with OpenRouter (OAuth PKCE) */}
@@ -566,7 +788,13 @@ function SettingsPage() {
                       }))
                       setSavedNotice(false)
                     }}
-                    placeholder={currentPreset.keyPlaceholder}
+                    placeholder={
+                      storageMode === 'cloud' &&
+                      cloudSettings?.hasSavedKey &&
+                      cloudSettings.provider === aiConfig.provider
+                        ? `${cloudSettings.keyHint ?? '••••'} (${language === 'id' ? 'tersimpan terenkripsi — kosongkan jika tetap pakai key ini' : 'saved encrypted — leave blank to keep'})`
+                        : currentPreset.keyPlaceholder
+                    }
                     className="bg-background pr-10"
                   />
                   <button
@@ -609,16 +837,28 @@ function SettingsPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 border-t border-border pt-4">
-              <Button type="submit">
-                {savedNotice ? (
+              <Button type="submit" disabled={saveCloudMutation.isPending}>
+                {saveCloudMutation.isPending ? (
+                  language === 'id' ? (
+                    'Mengenkripsi & menyimpan…'
+                  ) : (
+                    'Encrypting & saving…'
+                  )
+                ) : savedNotice ? (
                   <>
                     <Check className="size-4" />
                     {language === 'id' ? 'Tersimpan' : 'Saved'}
                   </>
+                ) : storageMode === 'cloud' ? (
+                  language === 'id' ? (
+                    'Simpan terenkripsi ke akun'
+                  ) : (
+                    'Save encrypted to account'
+                  )
                 ) : language === 'id' ? (
-                  'Simpan konfigurasi AI'
+                  'Simpan ke browser'
                 ) : (
-                  'Save AI config'
+                  'Save to browser'
                 )}
               </Button>
 
@@ -627,7 +867,9 @@ function SettingsPage() {
                 variant="outline"
                 disabled={testMutation.isPending}
                 onClick={() => {
-                  saveStoredAiConfig(aiConfig)
+                  if (storageMode === 'browser') {
+                    saveStoredAiConfig(aiConfig)
+                  }
                   testMutation.mutate()
                 }}
               >
@@ -640,10 +882,11 @@ function SettingsPage() {
                     : 'Test connection'}
               </Button>
 
-              {aiConfig.apiKey ? (
+              {aiConfig.apiKey || cloudSettings?.hasSavedKey ? (
                 <Button
                   type="button"
                   variant="ghost"
+                  disabled={deleteCloudMutation.isPending}
                   onClick={handleClearAiConfig}
                   className="text-muted-foreground hover:text-destructive"
                 >
@@ -652,6 +895,16 @@ function SettingsPage() {
                 </Button>
               ) : null}
             </div>
+
+            {saveCloudMutation.isError ? (
+              <p
+                className="text-sm"
+                style={{ color: 'var(--tone-error)' }}
+                role="alert"
+              >
+                {extractApiError(saveCloudMutation.error).message}
+              </p>
+            ) : null}
 
             {testMutation.isSuccess ? (
               <p className="text-sm font-medium text-primary">
