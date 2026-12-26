@@ -8,10 +8,16 @@ import {
   journalEntries,
   learningItems,
   reviewStates,
+  userAiSettings,
   userErrors,
 } from '#/db/schema'
 import { getDb, isDatabaseConfigured, testDatabaseConnection } from '#/db'
-import { AiClientConfigSchema } from '#/lib/ai-config'
+import {
+  AiClientConfigSchema,
+  AiProviderIdSchema,
+  getProviderPreset,
+} from '#/lib/ai-config'
+import type { AiClientConfig, AiProviderId } from '#/lib/ai-config'
 import {
   ApiError,
   CefrEstimateSchema,
@@ -62,6 +68,13 @@ import {
   resolveAiConfig,
   testAiProviderConnection,
 } from '#/server/ai/provider'
+import type { ResolvedAiConfig } from '#/server/ai/provider'
+import {
+  decryptApiKey,
+  encryptApiKey,
+  isCloudKeyEncryptionConfigured,
+  makeKeyHint,
+} from '#/server/crypto'
 import {
   createInitialFsrsCard,
   gradeFsrsCard,
@@ -126,6 +139,241 @@ async function resolveDbUserId(): Promise<string | null> {
   return DEFAULT_USER_ID
 }
 
+/**
+ * Resolves AI config in priority order:
+ * 1. Explicit BYOK config sent from browser (localStorage mode)
+ * 2. Encrypted cloud config stored in `user_ai_settings` for the signed-in user
+ * 3. Optional server environment variables
+ */
+async function resolveEffectiveAiConfig(
+  clientConfig?: Partial<AiClientConfig>,
+): Promise<ResolvedAiConfig | null> {
+  // 1. Browser BYOK config (only if client explicitly passed a key or custom URL)
+  if (
+    clientConfig?.provider &&
+    ((clientConfig.apiKey ?? '').trim().length > 0 ||
+      (clientConfig.provider === 'custom' &&
+        (clientConfig.baseUrl ?? '').trim().length > 0))
+  ) {
+    const direct = resolveAiConfig(clientConfig)
+    if (direct) return direct
+  }
+
+  // 2. Encrypted cloud AI settings in Postgres for the authenticated user
+  const dbUserId = await resolveDbUserId()
+  if (dbUserId) {
+    const db = getDb()
+    const rows = await db
+      .select()
+      .from(userAiSettings)
+      .where(eq(userAiSettings.userId, dbUserId))
+      .limit(1)
+    const saved = rows.at(0)
+    if (saved) {
+      const parsedProvider = AiProviderIdSchema.safeParse(saved.provider)
+      if (parsedProvider.success) {
+        let decryptedKey = ''
+        if (saved.encryptedApiKey) {
+          try {
+            decryptedKey = decryptApiKey(saved.encryptedApiKey)
+          } catch {
+            throw new ApiError(
+              'AI_KEY_DECRYPT_FAILED',
+              'Could not decrypt your saved cloud API key. Re-save your key in Settings.',
+              500,
+            )
+          }
+        }
+        const preset = getProviderPreset(parsedProvider.data)
+        const baseUrl =
+          (clientConfig?.baseUrl?.trim() || saved.baseUrl || preset.defaultBaseUrl).replace(/\/+$/, '')
+        const model =
+          clientConfig?.model?.trim() || saved.model || preset.defaultModel
+
+        if (
+          decryptedKey.length > 0 ||
+          (parsedProvider.data === 'custom' && baseUrl.length > 0)
+        ) {
+          return {
+            provider: parsedProvider.data,
+            apiKey: decryptedKey,
+            model,
+            baseUrl,
+            source: 'client',
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Optional server env fallback
+  return resolveAiConfig(undefined)
+}
+
+/* -------------------------------------------------------------------------- */
+/* Encrypted Cloud AI Settings (user_ai_settings)                             */
+/* -------------------------------------------------------------------------- */
+
+export interface CloudAiSettingsSummary {
+  provider: AiProviderId
+  model: string
+  baseUrl: string
+  hasSavedKey: boolean
+  keyHint: string | null
+  updatedAt: string
+}
+
+export const getCloudAiSettingsFn = createServerFn({ method: 'GET' }).handler(
+  async (): Promise<{
+    encryptionReady: boolean
+    canUseCloud: boolean
+    settings: CloudAiSettingsSummary | null
+  }> => {
+    try {
+      const encryptionReady = isCloudKeyEncryptionConfigured()
+      const dbUserId = await resolveDbUserId()
+      if (!dbUserId) {
+        return { encryptionReady, canUseCloud: false, settings: null }
+      }
+
+      const db = getDb()
+      const rows = await db
+        .select()
+        .from(userAiSettings)
+        .where(eq(userAiSettings.userId, dbUserId))
+        .limit(1)
+      const saved = rows.at(0)
+      if (!saved) {
+        return { encryptionReady, canUseCloud: true, settings: null }
+      }
+
+      const provider = AiProviderIdSchema.catch('openrouter').parse(
+        saved.provider,
+      )
+      return {
+        encryptionReady,
+        canUseCloud: true,
+        settings: {
+          provider,
+          model: saved.model,
+          baseUrl: saved.baseUrl,
+          hasSavedKey: Boolean(saved.encryptedApiKey),
+          keyHint: saved.keyHint,
+          updatedAt: saved.updatedAt.toISOString(),
+        },
+      }
+    } catch (err) {
+      encodeServerError(err)
+    }
+  },
+)
+
+const SaveCloudAiSettingsInputSchema = z.object({
+  provider: AiProviderIdSchema,
+  model: z.string().trim().min(1),
+  baseUrl: z.string().trim().min(1),
+  apiKey: z.string().optional(),
+})
+
+export const saveCloudAiSettingsFn = createServerFn({ method: 'POST' })
+  .validator((input: unknown) => SaveCloudAiSettingsInputSchema.parse(input))
+  .handler(async ({ data }): Promise<CloudAiSettingsSummary> => {
+    try {
+      const dbUserId = await resolveDbUserId()
+      if (!dbUserId) {
+        throw new ApiError(
+          'AUTH_REQUIRED',
+          'Sign in to save encrypted AI settings to your account.',
+          401,
+        )
+      }
+
+      const incomingKey = (data.apiKey ?? '').trim()
+      if (incomingKey && !isCloudKeyEncryptionConfigured()) {
+        throw new ApiError(
+          'ENCRYPTION_NOT_CONFIGURED',
+          'Server AI_KEY_ENCRYPTION_SECRET is not set. Store your key in Browser Only mode or set AI_KEY_ENCRYPTION_SECRET on the server.',
+          500,
+        )
+      }
+
+      const db = getDb()
+      const existingRows = await db
+        .select()
+        .from(userAiSettings)
+        .where(eq(userAiSettings.userId, dbUserId))
+        .limit(1)
+      const existing = existingRows.at(0)
+
+      const encryptedApiKey = incomingKey
+        ? encryptApiKey(incomingKey)
+        : existing && existing.provider === data.provider
+          ? existing.encryptedApiKey
+          : null
+
+      const keyHint = incomingKey
+        ? makeKeyHint(incomingKey)
+        : existing && existing.provider === data.provider
+          ? existing.keyHint
+          : null
+
+      const now = new Date()
+
+      if (existing) {
+        await db
+          .update(userAiSettings)
+          .set({
+            provider: data.provider,
+            model: data.model,
+            baseUrl: data.baseUrl.replace(/\/+$/, ''),
+            encryptedApiKey,
+            keyHint,
+            updatedAt: now,
+          })
+          .where(eq(userAiSettings.id, existing.id))
+      } else {
+        await db.insert(userAiSettings).values({
+          userId: dbUserId,
+          provider: data.provider,
+          model: data.model,
+          baseUrl: data.baseUrl.replace(/\/+$/, ''),
+          encryptedApiKey,
+          keyHint,
+          updatedAt: now,
+        })
+      }
+
+      return {
+        provider: data.provider,
+        model: data.model,
+        baseUrl: data.baseUrl.replace(/\/+$/, ''),
+        hasSavedKey: Boolean(encryptedApiKey),
+        keyHint,
+        updatedAt: now.toISOString(),
+      }
+    } catch (err) {
+      encodeServerError(err)
+    }
+  })
+
+export const deleteCloudAiSettingsFn = createServerFn({
+  method: 'POST',
+}).handler(async (): Promise<{ deleted: boolean }> => {
+  try {
+    const dbUserId = await resolveDbUserId()
+    if (!dbUserId) {
+      return { deleted: false }
+    }
+    const db = getDb()
+    await db
+      .delete(userAiSettings)
+      .where(eq(userAiSettings.userId, dbUserId))
+    return { deleted: true }
+  } catch (err) {
+    encodeServerError(err)
+  }
+})
+
 /* -------------------------------------------------------------------------- */
 /* System Status & AI Connection Test                                         */
 /* -------------------------------------------------------------------------- */
@@ -159,11 +407,11 @@ export const testAiConnectionFn = createServerFn({ method: 'POST' })
   .validator((input: unknown) => TestAiInputSchema.parse(input))
   .handler(async ({ data }) => {
     try {
-      const resolved = resolveAiConfig(data.aiConfig)
+      const resolved = await resolveEffectiveAiConfig(data.aiConfig)
       if (!resolved) {
         throw new ApiError(
           'AI_NOT_CONFIGURED',
-          'Enter an API key (or a custom local base URL) before testing.',
+          'Enter an API key (or save one to your account) before testing.',
           400,
         )
       }
@@ -322,7 +570,7 @@ export const generateGrammarPracticeFn = createServerFn({ method: 'POST' })
   .validator((input: unknown) => GeneratePracticeServerInputSchema.parse(input))
   .handler(async ({ data }): Promise<GrammarPracticeExercise> => {
     try {
-      const aiConfig = resolveAiConfig(data.aiConfig)
+      const aiConfig = await resolveEffectiveAiConfig(data.aiConfig)
       if (!aiConfig) {
         throw new ApiError(
           'AI_NOT_CONFIGURED',
@@ -400,7 +648,7 @@ export const grammarTreeFn = createServerFn({ method: 'POST' })
         }
 
         // 2. Only call AI when no cached result exists (or user requested regenerate)
-        const aiConfig = resolveAiConfig(data.aiConfig)
+        const aiConfig = await resolveEffectiveAiConfig(data.aiConfig)
         if (!aiConfig) {
           return { mode: 'fallback', data: null }
         }
@@ -483,7 +731,7 @@ export const grammarAnalyzeFn = createServerFn({ method: 'POST' })
           }
         }
 
-        const aiConfig = resolveAiConfig(data.aiConfig)
+        const aiConfig = await resolveEffectiveAiConfig(data.aiConfig)
         if (!aiConfig) {
           return { mode: 'fallback', data: null }
         }
@@ -538,7 +786,7 @@ export const sentenceMiningAnalyzeFn = createServerFn({ method: 'POST' })
       data: SentenceMiningAnalyzeResponse | null
     }> => {
       try {
-        const aiConfig = resolveAiConfig(data.aiConfig)
+        const aiConfig = await resolveEffectiveAiConfig(data.aiConfig)
         if (!aiConfig) {
           return { mode: 'fallback', data: null }
         }
@@ -578,7 +826,7 @@ export const journalCorrectFn = createServerFn({ method: 'POST' })
       data,
     }): Promise<{ mode: 'live' | 'fallback'; entry: JournalEntry | null }> => {
       try {
-        const aiConfig = resolveAiConfig(data.aiConfig)
+        const aiConfig = await resolveEffectiveAiConfig(data.aiConfig)
         const dbUserId = await resolveDbUserId()
 
         if (!aiConfig && !dbUserId) {

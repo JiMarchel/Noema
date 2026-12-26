@@ -68,7 +68,7 @@ function LoginPage() {
     mutationFn: () => signInWithPassword({ email, password }),
     onSuccess: () => {
       invalidateUserData()
-      void navigate({ to: '/' })
+      void navigate({ to: '/dashboard' })
     },
   })
 
@@ -80,7 +80,7 @@ function LoginPage() {
         return
       }
       invalidateUserData()
-      void navigate({ to: '/' })
+      void navigate({ to: '/dashboard' })
     },
   })
 
@@ -172,7 +172,7 @@ function LoginPage() {
 
             <div className="flex flex-col gap-2.5">
               <Button asChild className="w-full">
-                <Link to="/">
+                <Link to="/dashboard">
                   {language === 'id' ? 'Lanjut belajar' : 'Continue studying'}
                 </Link>
               </Button>
@@ -366,7 +366,7 @@ function LoginPage() {
 
         <div className="border-t border-border pt-4 text-center">
           <Link
-            to="/"
+            to="/dashboard"
             className="inline-flex items-center gap-1.5 text-sm text-muted-foreground no-underline hover:text-foreground"
           >
             <ArrowLeft className="size-3.5" aria-hidden="true" />

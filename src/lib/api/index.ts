@@ -9,11 +9,13 @@ import {
 } from '#/server/auth-functions'
 import {
   createLearningItemFn,
+  deleteCloudAiSettingsFn,
   deleteJournalEntryFn,
   deleteLearningItemFn,
   exchangeOpenRouterCodeFn,
   generateGrammarPracticeFn,
   getBackendStatusFn,
+  getCloudAiSettingsFn,
   getDueReviewsFn,
   getJournalEntriesFn,
   getLearningItemsFn,
@@ -23,6 +25,7 @@ import {
   grammarAnalyzeFn,
   grammarTreeFn,
   journalCorrectFn,
+  saveCloudAiSettingsFn,
   sentenceMiningAnalyzeFn,
   testAiConnectionFn,
 } from '#/server/functions'
@@ -108,6 +111,7 @@ export {
 export const queryKeys = {
   authUser: ['auth', 'user'] as const,
   backendStatus: ['system', 'status'] as const,
+  cloudAiSettings: ['ai', 'cloud-settings'] as const,
   openRouterModels: ['openrouter', 'models'] as const,
   dueReviews: ['reviews', 'due'] as const,
   learningItems: ['learning-items'] as const,
@@ -149,6 +153,23 @@ export function signUpWithPassword(input: { email: string; password: string }) {
 
 export function signOut() {
   return callServerFn(() => signOutFn())
+}
+
+export function fetchCloudAiSettings() {
+  return callServerFn(() => getCloudAiSettingsFn())
+}
+
+export function saveCloudAiSettings(input: {
+  provider: 'deepseek' | 'gemini' | 'openai' | 'openrouter' | 'anthropic' | 'custom'
+  model: string
+  baseUrl: string
+  apiKey?: string
+}) {
+  return callServerFn(() => saveCloudAiSettingsFn({ data: input }))
+}
+
+export function deleteCloudAiSettings() {
+  return callServerFn(() => deleteCloudAiSettingsFn())
 }
 
 export function fetchBackendStatus() {

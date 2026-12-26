@@ -45,7 +45,7 @@ export function NotFoundPage() {
 
         <div className="mt-8 flex flex-wrap items-center justify-center gap-3 border-t border-border pt-6">
           <Button asChild size="lg">
-            <Link to="/">
+            <Link to="/dashboard">
               <Home className="size-4" />
               {language === 'id' ? 'Kembali ke Dashboard' : 'Back to Dashboard'}
             </Link>
