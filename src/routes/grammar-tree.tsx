@@ -11,6 +11,7 @@ import {
   ChevronsUpDown,
   CornerLeftUp,
   Info,
+  RotateCcw,
   X,
 } from 'lucide-react'
 import {
@@ -109,7 +110,31 @@ function GrammarTreePage() {
         tree_type: treeType,
         language,
       }),
+    enabled: pageMode === 'explore',
+    staleTime: Infinity,
+    gcTime: 1000 * 60 * 60,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchOnMount: false,
     retry: false,
+  })
+
+  const regenerateMutation = useMutation({
+    mutationFn: () =>
+      fetchGrammarTree(
+        {
+          sentence: activeSentence,
+          tree_type: treeType,
+          language,
+        },
+        { forceRefresh: true },
+      ),
+    onSuccess: (freshTree) => {
+      queryClient.setQueryData(
+        queryKeys.grammarTree(activeSentence, treeType, language),
+        freshTree,
+      )
+    },
   })
 
   const indexed = useMemo(() => {
@@ -372,6 +397,21 @@ function GrammarTreePage() {
             </Button>
             <Button
               type="button"
+              variant="ghost"
+              size="sm"
+              disabled={regenerateMutation.isPending}
+              onClick={() => regenerateMutation.mutate()}
+              title={
+                language === 'id'
+                  ? 'Buat ulang pohon ini dengan AI (mengabaikan cache)'
+                  : 'Regenerate this tree with AI (bypassing cache)'
+              }
+            >
+              <RotateCcw className="size-3.5" />
+              {regenerateMutation.isPending ? 'Regenerating…' : 'Regenerate'}
+            </Button>
+            <Button
+              type="button"
               variant="outline"
               size="sm"
               disabled={saveMutation.isPending || savedNotice}
@@ -591,6 +631,14 @@ function GrammarTreePage() {
                 ))}
               </ul>
             </section>
+          ) : null}
+
+          {regenerateMutation.isError ? (
+            <ErrorState
+              code={extractApiError(regenerateMutation.error).code}
+              message={extractApiError(regenerateMutation.error).message}
+              onRetry={() => regenerateMutation.mutate()}
+            />
           ) : null}
 
           {saveMutation.isError ? (

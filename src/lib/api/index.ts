@@ -37,7 +37,7 @@ import {
   mockGrammarTree,
   mockSentenceMiningAnalyze,
 } from './mock-store'
-import { buildJournalCorrection } from './mock-data'
+import { buildJournalCorrection, isHeroSentence } from './mock-data'
 import {
   CheckPracticeResponseSchema,
   CheckPracticeSpansRequestSchema,
@@ -149,27 +149,102 @@ export function fetchOpenRouterModels() {
   return callServerFn(() => getOpenRouterModelsFn())
 }
 
+const TREE_CACHE_KEY = 'noema:grammar-tree-cache:v1'
+const MAX_CACHED_TREES = 30
+
+function makeTreeCacheKey(input: GrammarTreeRequest): string {
+  const norm = input.sentence.trim().replace(/\s+/g, ' ').toLowerCase()
+  return `${input.tree_type}::${input.language}::${norm}`
+}
+
+function readLocalTreeCache(
+  input: GrammarTreeRequest,
+): GrammarTreeResponse | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(TREE_CACHE_KEY)
+    if (!raw) return null
+    const map = JSON.parse(raw) as Record<
+      string,
+      GrammarTreeResponse | undefined
+    >
+    const hit = map[makeTreeCacheKey(input)]
+    if (!hit) return null
+    const parsed = GrammarTreeResponseSchema.safeParse(hit)
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+function writeLocalTreeCache(
+  input: GrammarTreeRequest,
+  tree: GrammarTreeResponse,
+): void {
+  if (typeof window === 'undefined') return
+  try {
+    const raw = window.localStorage.getItem(TREE_CACHE_KEY)
+    const map: Record<string, GrammarTreeResponse> = raw
+      ? (JSON.parse(raw) as Record<string, GrammarTreeResponse>)
+      : {}
+    const key = makeTreeCacheKey(input)
+    delete map[key]
+    map[key] = tree
+    const keys = Object.keys(map)
+    while (keys.length > MAX_CACHED_TREES) {
+      const oldest = keys.shift()
+      if (oldest) delete map[oldest]
+    }
+    window.localStorage.setItem(TREE_CACHE_KEY, JSON.stringify(map))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export async function fetchGrammarTree(
   rawInput: GrammarTreeRequest,
+  options?: { forceRefresh?: boolean },
 ): Promise<GrammarTreeResponse> {
   const input = GrammarTreeRequestSchema.parse(rawInput)
+  const forceRefresh = options?.forceRefresh ?? false
+
+  // 1. Never spend AI tokens on the prefilled example sentence unless user clicks Regenerate
+  if (!forceRefresh && isHeroSentence(input.sentence)) {
+    return GrammarTreeResponseSchema.parse(await mockGrammarTree(input))
+  }
+
+  // 2. Check browser localStorage cache first (survives route switches, idle & reloads)
+  if (!forceRefresh) {
+    const localHit = readLocalTreeCache(input)
+    if (localHit) return localHit
+  }
+
   if (isUsingRemoteApi()) {
-    return apiRequest({
+    const remote = await apiRequest({
       method: 'POST',
       path: '/api/grammar/tree',
       body: input,
       schema: GrammarTreeResponseSchema,
       mock: () => mockGrammarTree(input),
     })
+    writeLocalTreeCache(input, remote)
+    return remote
   }
 
+  // 3. Server checks Postgres cache first, and only calls AI on a true cache miss
   const res = await callServerFn(() =>
     grammarTreeFn({
-      data: { ...input, aiConfig: getClientAiConfigPayload() },
+      data: {
+        ...input,
+        aiConfig: getClientAiConfigPayload(),
+        forceRefresh,
+      },
     }),
   )
-  if (res.mode === 'live' && res.data) {
-    return GrammarTreeResponseSchema.parse(res.data)
+  if ((res.mode === 'live' || res.mode === 'cached') && res.data) {
+    const validated = GrammarTreeResponseSchema.parse(res.data)
+    writeLocalTreeCache(input, validated)
+    return validated
   }
   return GrammarTreeResponseSchema.parse(await mockGrammarTree(input))
 }
@@ -264,7 +339,7 @@ export async function analyzeGrammar(
       data: { ...input, aiConfig: getClientAiConfigPayload() },
     }),
   )
-  if (res.mode === 'live' && res.data) {
+  if ((res.mode === 'live' || res.mode === 'cached') && res.data) {
     return GrammarAnalysisResponseSchema.parse(res.data)
   }
   return GrammarAnalysisResponseSchema.parse(await mockGrammarAnalyze(input))

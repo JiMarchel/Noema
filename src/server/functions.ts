@@ -338,6 +338,7 @@ export const generateGrammarPracticeFn = createServerFn({ method: 'POST' })
 
 const GrammarTreeServerInputSchema = GrammarTreeRequestSchema.extend({
   aiConfig: AiConfigOptionalSchema,
+  forceRefresh: z.boolean().optional(),
 })
 
 export const grammarTreeFn = createServerFn({ method: 'POST' })
@@ -345,15 +346,45 @@ export const grammarTreeFn = createServerFn({ method: 'POST' })
   .handler(
     async ({
       data,
-    }): Promise<{ mode: 'live' | 'fallback'; data: GrammarTreeResponse | null }> => {
+    }): Promise<{
+      mode: 'live' | 'cached' | 'fallback'
+      data: GrammarTreeResponse | null
+    }> => {
       try {
+        const normalizedSentence = data.sentence.trim().replace(/\s+/g, ' ')
+        const dbReady = await isDbReachable()
+
+        // 1. Reuse saved tree from Postgres first (zero AI cost)
+        if (!data.forceRefresh && dbReady) {
+          const db = getDb()
+          const cachedRows = await db
+            .select()
+            .from(grammarTreeAnalyses)
+            .where(
+              and(
+                eq(grammarTreeAnalyses.userId, DEFAULT_USER_ID),
+                eq(grammarTreeAnalyses.sentence, normalizedSentence),
+                eq(grammarTreeAnalyses.treeType, data.tree_type),
+                eq(grammarTreeAnalyses.language, data.language),
+              ),
+            )
+            .orderBy(desc(grammarTreeAnalyses.createdAt))
+            .limit(1)
+
+          const hit = cachedRows.at(0)
+          if (hit) {
+            return { mode: 'cached', data: hit.treeJson }
+          }
+        }
+
+        // 2. Only call AI when no cached result exists (or user requested regenerate)
         const aiConfig = resolveAiConfig(data.aiConfig)
         if (!aiConfig) {
           return { mode: 'fallback', data: null }
         }
 
         const prompt = buildGrammarTreePrompt(
-          data.sentence,
+          normalizedSentence,
           data.tree_type,
           data.language,
         )
@@ -364,11 +395,11 @@ export const grammarTreeFn = createServerFn({ method: 'POST' })
           schema: GrammarTreeResponseSchema,
         })
 
-        if (await isDbReachable()) {
+        if (dbReady) {
           const db = getDb()
           await db.insert(grammarTreeAnalyses).values({
             userId: DEFAULT_USER_ID,
-            sentence: tree.sentence,
+            sentence: normalizedSentence,
             treeType: tree.tree_type,
             language: data.language,
             treeJson: tree,
@@ -392,6 +423,7 @@ export const grammarTreeFn = createServerFn({ method: 'POST' })
 
 const GrammarAnalyzeServerInputSchema = GrammarAnalyzeRequestSchema.extend({
   aiConfig: AiConfigOptionalSchema,
+  forceRefresh: z.boolean().optional(),
 })
 
 export const grammarAnalyzeFn = createServerFn({ method: 'POST' })
@@ -400,16 +432,44 @@ export const grammarAnalyzeFn = createServerFn({ method: 'POST' })
     async ({
       data,
     }): Promise<{
-      mode: 'live' | 'fallback'
+      mode: 'live' | 'cached' | 'fallback'
       data: GrammarAnalysisResponse | null
     }> => {
       try {
+        const normalizedSentence = data.sentence.trim().replace(/\s+/g, ' ')
+        const dbReady = await isDbReachable()
+
+        // 1. Reuse saved grammar analysis from Postgres first (zero AI cost)
+        if (!data.forceRefresh && dbReady) {
+          const db = getDb()
+          const cachedRows = await db
+            .select()
+            .from(grammarAnalyses)
+            .where(
+              and(
+                eq(grammarAnalyses.userId, DEFAULT_USER_ID),
+                eq(grammarAnalyses.sentence, normalizedSentence),
+                eq(grammarAnalyses.language, data.language),
+              ),
+            )
+            .orderBy(desc(grammarAnalyses.createdAt))
+            .limit(1)
+
+          const hit = cachedRows.at(0)
+          if (hit) {
+            return { mode: 'cached', data: hit.analysisJson }
+          }
+        }
+
         const aiConfig = resolveAiConfig(data.aiConfig)
         if (!aiConfig) {
           return { mode: 'fallback', data: null }
         }
 
-        const prompt = buildGrammarAnalyzePrompt(data.sentence, data.language)
+        const prompt = buildGrammarAnalyzePrompt(
+          normalizedSentence,
+          data.language,
+        )
         const analysis = await generateStructuredJson({
           config: aiConfig,
           system: prompt.system,
@@ -417,11 +477,11 @@ export const grammarAnalyzeFn = createServerFn({ method: 'POST' })
           schema: GrammarAnalysisResponseSchema,
         })
 
-        if (await isDbReachable()) {
+        if (dbReady) {
           const db = getDb()
           await db.insert(grammarAnalyses).values({
             userId: DEFAULT_USER_ID,
-            sentence: analysis.sentence,
+            sentence: normalizedSentence,
             language: data.language,
             analysisJson: analysis,
             modelProvider: aiConfig.provider,

@@ -140,7 +140,6 @@ function SettingsPage() {
         saveStoredAiConfig(nextConfig)
         setAiConfig(nextConfig)
         setOauthState({ status: 'connected' })
-        void queryClient.invalidateQueries({ queryKey: ['grammar'] })
       })
       .catch((err: unknown) => {
         setOauthState({
@@ -228,7 +227,6 @@ function SettingsPage() {
       baseUrl: aiConfig.baseUrl.trim() || currentPreset.defaultBaseUrl,
     })
     setSavedNotice(true)
-    void queryClient.invalidateQueries({ queryKey: ['grammar'] })
     setTimeout(() => setSavedNotice(false), 3000)
   }
 
